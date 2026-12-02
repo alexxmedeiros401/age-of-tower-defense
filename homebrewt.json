@@ -1,0 +1,8 @@
+{
+  "title": "Age of Tower Defense",
+  "description": "Hold the line across ten ages, from the Stone Age to the data center. Build towers, level your heroes and stop every wave.",
+  "orientation": "sideways",
+  "entry": "index.html",
+  "platforms": ["pc"],
+  "tiers": { "pc": "build/web-pc" }
+}

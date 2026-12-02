@@ -1,4 +1,4 @@
-# Builds Age of Tower Defense on every push: balance bots, then an Android APK and a Windows .exe.
+# Builds Age of Tower Defense on every push: balance bots, then an Android APK, a Windows .exe and a web build.
 #
 # Easy updates: upload a file named game.zip (the project zip Claude sends) to the repo root.
 # This workflow unpacks it over the repo before building, so folder structure never gets lost
@@ -102,3 +102,18 @@ jobs:
         with:
           name: AgeOfTowerDefense-Windows-v${{ env.GAME_VERSION }}
           path: build/windows/*.exe
+
+      # Web build for Homebrew Arcade (played in the arcade's sandbox on PC; phones come later).
+      # Homebrewt's "hb pack" / "hb publish" turn build/web-pc into an arcade pack (see homebrewt.json).
+      - name: Export Web (PC)
+        run: |
+          mkdir -p build/web-pc
+          touch build/.gdignore
+          godot --headless --path . --export-release "Web PC" build/web-pc/index.html
+          ls -la build/web-pc
+          test -s build/web-pc/index.pck
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: AgeOfTowerDefense-Web-PC-v${{ env.GAME_VERSION }}
+          path: build/web-pc/
