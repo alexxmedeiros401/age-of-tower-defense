@@ -28,7 +28,7 @@ def arg(n, d=None):
 RB = importlib.import_module("robot_" + arg("--robot", "walker"))
 import sdf, mats, prep, robot_mats as rm
 import lowpoly as lp
-import bake as bk
+import bake as bk, budget
 
 OUT = arg("--out", "out_" + RB.GLB_NAME)
 STAGE = arg("--stage", "all")
@@ -212,7 +212,7 @@ def game_stage():
     log("bakes %.0fs" % (time.time() - T))
     pa, pn, po = bk.save_maps(maps, OUT, RB.TEX_PREFIX, ao_strength=0.65, sat=1.08, val=1.02)
     robot.data.materials.clear()
-    robot.data.materials.append(bk.game_material(RB.ROOT_NAME + "Mat", pa, pn, po))
+    robot.data.materials.append(bk.game_material(RB.ROOT_NAME + "Mat", pa, pn if budget.keeps_normal(budget.robot_kind(arg("--robot", "walker"))) else None, po))
     robot.name = robot.data.name = RB.ROOT_NAME + "Mesh"
     arm = build_armature()
     glow_obs = []

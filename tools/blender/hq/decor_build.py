@@ -23,7 +23,7 @@ def arg(n, d=None):
 
 import sdf, mats, prep
 import lowpoly as lp
-import bake as bk
+import bake as bk, budget as art_budget
 import decor_props as DP
 import decor_mats as DM
 
@@ -748,7 +748,7 @@ def sculpt_stage():
             ob["part"] = part
             ob["mat"] = mkey
             ob["off"] = off
-            ob["budget"] = max(40, int(budget * len(Fc) / max(tot, 1)))
+            ob["budget"] = max(40, int(budget * art_budget.decor_triangles() * len(Fc) / max(tot, 1)))
             if any(op[0] == "paint" or op[3] for op in f.ops):          # (painted, or parts added under a label)
                 d, lab = f.eval(V.astype(np.float32), labels=True)
                 a = ob.data.attributes.new("region", "INT", "POINT")
@@ -1025,7 +1025,7 @@ def game_stage():
     nrm = np.asarray(__import__("PIL.Image", fromlist=["Image"]).open(pn)).copy()
     nrm[:, int(nrm.shape[1] * 0.95):] = (128, 128, 255)
     __import__("PIL.Image", fromlist=["Image"]).fromarray(nrm).save(pn)
-    kmat = bk.game_material("KitMat", pa, pn, po)
+    kmat = bk.game_material("KitMat", pa, pn if art_budget.keeps_normal("portal" if THEME == "portal" else "decor") else None, po)
     kitob.data.materials.clear()
     kitob.data.materials.append(kmat)
     # split per prop, back to the origin

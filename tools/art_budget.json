@@ -1,0 +1,16 @@
+{
+  "_about": "The art budget: how big each kind of texture ships and which keep a normal map. The first rule whose pattern matches a texture's path wins. tools/art_budget.py applies it to the import settings; tools/art_budget_import.gd takes the normal maps off the models; the HQ Blender pipeline reads it too (tools/blender/hq/budget.py). Sources stay 2048: change a rule, run tools/art_budget.py and re-import, and the game follows.",
+  "_why": "At the game camera a tower is about 100 pixels tall and a tree about 120. Detail finer than that is only seen where the game shows a model large: the tower and hero cards, and the Home screen's portal.",
+  "rules": [
+    {"kind": "portal", "match": "assets/decor/time_portal_*", "size": 1024, "normal": true, "note": "front and centre on the Home screen"},
+    {"kind": "decor", "match": "assets/decor/*", "size": 1024, "normal": false, "note": "map kits and cities: a whole theme's props share one atlas"},
+    {"kind": "base", "match": "assets/towers/*_base_*", "size": 512, "normal": false, "note": "the plinth a tower stands on: a small prop"},
+    {"kind": "base", "match": "assets/heroes/*_base_*", "size": 512, "normal": false, "note": "the plinth a hero stands on"},
+    {"kind": "boss", "match": "assets/robots/{boss}_*", "size": 1024, "normal": true, "note": "bosses are big on screen"},
+    {"kind": "robot", "match": "assets/robots/*", "size": 512, "normal": false, "note": "rank-and-file robots: about 50 pixels tall in play"},
+    {"kind": "tower", "match": "assets/towers/*", "size": 1024, "normal": true, "note": "shown large on its card"},
+    {"kind": "hero", "match": "assets/heroes/*", "size": 1024, "normal": true, "note": "shown large on its card"}
+  ],
+  "decor_triangles": 1.0,
+  "_decor_triangles": "Scales every decor prop's triangle target when a kit is rebuilt (tools/blender/hq/decor_build.py). The kits are already light (a tree is 1,100 to 1,800 triangles, a whole kit about 27,000), so this stays at 1.0 until phones need it."
+}

@@ -35,7 +35,9 @@ func _run() -> void:
 	var map_id := Packs.target_map()
 	_need = Packs.for_map(map_id, Packs.target_hero())
 	Packs.release_except(_need)
-	if not Packs.missing(_need).is_empty():
+	var todo := Packs.missing(_need)
+	if not todo.is_empty():
+		print("Packs: %s needs %d pack(s), fetching %d (%.1f MB)" % [map_id, _need.size(), todo.size(), float(Packs.progress(todo)[1]) / 1048576.0])
 		_build(map_id)
 	if not await Packs.ensure(_need):
 		_fail()

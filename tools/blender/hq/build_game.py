@@ -18,7 +18,7 @@ def arg(n, d=None):
 
 import character
 CH = character.use(arg("--character", "caveman"))
-import lowpoly as lp, rig, mats, prep, bake as bk, sdf
+import lowpoly as lp, rig, mats, prep, bake as bk, sdf, budget
 bs = importlib.import_module(CH.BASE_MODULE)
 an = importlib.import_module(CH.ANIM_MODULE)
 
@@ -146,7 +146,7 @@ def char_stage():
                 hi[n].location -= Vector(apart[1])
     log("bakes %.0fs" % (time.time() - T))
     pa, pn, po = bk.save_maps(maps, OUT, CH.TEX_PREFIX, ao_strength=0.7)
-    mat = bk.game_material(CH.MAT_NAME, pa, pn, po)
+    mat = bk.game_material(CH.MAT_NAME, pa, pn if budget.keeps_normal(budget.unit_kind(arg("--character", "caveman"))) else None, po)
     cav.data.materials.clear()
     cav.data.materials.append(mat)
     cav.name = getattr(CH, "MESH_NAME", "Caveman")
@@ -241,6 +241,8 @@ def base_stage():
     h, w, _ = nrm.shape
     nrm[:, int(w * 0.95):] = (0.5, 0.5, 1.0)
     pn = bk.save_png(nrm, os.path.join(OUT, "base_normal.png"))
+    if not budget.keeps_normal("base"):          # the art budget: plinths ship without a normal map
+        pn = None
     mat = bk.game_material("BaseMat", pa, pn, po)
     grass_mat = bk.game_material("Grass", pa, pn, po)
     baseob.data.materials.clear()

@@ -4,5 +4,21 @@
   "orientation": "sideways",
   "entry": "index.html",
   "platforms": ["pc"],
-  "tiers": { "pc": "build/web-pc" }
+  "tiers": {
+    "pc": "build/web-pc"
+  },
+  "chunks": [
+    { "id": "start", "include": ["packs/index.json"] },
+    { "id": "shared", "include": ["packs/shared/**"] },
+    { "id": "stone-age", "include": ["packs/stone/**"] },
+    { "id": "bronze-age", "include": ["packs/bronze/**"] },
+    { "id": "iron-age", "include": ["packs/iron/**"] },
+    { "id": "classical-age", "include": ["packs/classical/**"] },
+    { "id": "medieval-age", "include": ["packs/medieval/**"] },
+    { "id": "gunpowder-age", "include": ["packs/gunpowder/**"] },
+    { "id": "industrial-age", "include": ["packs/industrial/**"] },
+    { "id": "modern-age", "include": ["packs/modern/**"] },
+    { "id": "digital-age", "include": ["packs/digital/**"] },
+    { "id": "data-center", "include": ["packs/datacenter/**"] }
+  ]
 }

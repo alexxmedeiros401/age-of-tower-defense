@@ -272,6 +272,8 @@ func _process(_dt: float) -> void:
 					if job.file == null:
 						_fetched(id, false, "can't save the file")
 						break
+					# full size up front: in the browser a file that grows as it's written is over-allocated
+					(job.file as FileAccess).resize(int(index.packs[id].bytes))
 					job.state = "body"
 				var chunk := client.read_response_body_chunk()
 				if chunk.size() > 0:

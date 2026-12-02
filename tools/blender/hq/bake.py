@@ -109,6 +109,7 @@ def compose(albedo_img, ao_img, rough_img, out_dir, prefix, ao_strength=0.72, ex
 
 
 def game_material(name, albedo_path, normal_path, orm_path, emission=None):
+    """normal_path None: a material with no normal map (kinds the art budget ships without one, see budget.py)."""
     m = bpy.data.materials.get(name) or bpy.data.materials.new(name)
     m.use_nodes = True
     nt = m.node_tree
@@ -119,12 +120,13 @@ def game_material(name, albedo_path, normal_path, orm_path, emission=None):
     ta = nt.nodes.new("ShaderNodeTexImage")
     ta.image = bpy.data.images.load(albedo_path, check_existing=True)
     nt.links.new(ta.outputs["Color"], b.inputs["Base Color"])
-    tn = nt.nodes.new("ShaderNodeTexImage")
-    tn.image = bpy.data.images.load(normal_path, check_existing=True)
-    tn.image.colorspace_settings.name = "Non-Color"
-    nm = nt.nodes.new("ShaderNodeNormalMap")
-    nt.links.new(tn.outputs["Color"], nm.inputs["Color"])
-    nt.links.new(nm.outputs["Normal"], b.inputs["Normal"])
+    if normal_path is not None:
+        tn = nt.nodes.new("ShaderNodeTexImage")
+        tn.image = bpy.data.images.load(normal_path, check_existing=True)
+        tn.image.colorspace_settings.name = "Non-Color"
+        nm = nt.nodes.new("ShaderNodeNormalMap")
+        nt.links.new(tn.outputs["Color"], nm.inputs["Color"])
+        nt.links.new(nm.outputs["Normal"], b.inputs["Normal"])
     to = nt.nodes.new("ShaderNodeTexImage")
     to.image = bpy.data.images.load(orm_path, check_existing=True)
     to.image.colorspace_settings.name = "Non-Color"

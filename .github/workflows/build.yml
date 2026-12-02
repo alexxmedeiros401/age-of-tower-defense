@@ -103,15 +103,16 @@ jobs:
           name: AgeOfTowerDefense-Windows-v${{ env.GAME_VERSION }}
           path: build/windows/*.exe
 
-      # Web build for Homebrew Arcade (played in the arcade's sandbox on PC; phones come later).
+      # Web build for Homebrew Arcade (played in the arcade's sandbox on PC; phones come later): a small core in the
+      # start chunk plus the art as packs the game fetches per map. tools/web/build_web.py exports them, checks that
+      # every pack stands on its own with the core, and fails if the start chunk is over the arcade's 64 MB.
       # Homebrewt's "hb pack" / "hb publish" turn build/web-pc into an arcade pack (see homebrewt.json).
-      - name: Export Web (PC)
+      - name: Export Web (PC), core and packs
         run: |
-          mkdir -p build/web-pc
-          touch build/.gdignore
-          godot --headless --path . --export-release "Web PC" build/web-pc/index.html
-          ls -la build/web-pc
+          python3 tools/art_budget.py --check
+          python3 tools/web/build_web.py --preset "Web PC" --out build/web-pc
           test -s build/web-pc/index.pck
+          test -s build/web-pc/packs/index.json
 
       - uses: actions/upload-artifact@v4
         with:
