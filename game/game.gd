@@ -3087,11 +3087,20 @@ func _bus(name: String) -> int:
 	return i
 
 
+## A sound, loaded once per run and kept (Progress.sound_cache) across scene changes. On the web Godot copies
+## every sound it plays into the browser as a decoded sample and has no way to give it back; loading the same
+## sounds afresh on every map piled up about 25 MB of copies per scene change.
+func _sound(path: String) -> AudioStream:
+	if not Progress.sound_cache.has(path):
+		Progress.sound_cache[path] = load(path)
+	return Progress.sound_cache[path]
+
+
 func _build_audio() -> void:
 	_bus("Music")
 	_bus("SFX")
 	for n in SFX_NAMES:
-		sfx[n] = load("res://assets/audio/%s.wav" % n)
+		sfx[n] = _sound("res://assets/audio/%s.wav" % n)
 	for i in 14:
 		var p := AudioStreamPlayer.new()
 		p.bus = "SFX"
@@ -3102,7 +3111,7 @@ func _build_audio() -> void:
 		"Classical Age": "music_classical.ogg", "Medieval Age": "music_medieval.ogg", "Gunpowder Age": "music_gunpowder.ogg",
 		"Industrial Age": "music_industrial.ogg", "Modern Age": "music_modern.ogg", "Digital Age": "music_digital.ogg",
 		"The Data Center": "music_datacenter.ogg"}.get(_era(), "music_stone_age.wav")
-	music.stream = load("res://assets/audio/" + mfile)
+	music.stream = _sound("res://assets/audio/" + mfile)
 	music.volume_db = -9.0
 	music.bus = "Music"
 	add_child(music)

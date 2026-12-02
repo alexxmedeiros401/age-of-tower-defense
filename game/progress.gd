@@ -12,6 +12,7 @@ var current_map := ""          # set before reloading the game scene; "" = show 
 var open_map_select := false   # jump straight to map select on the next load
 var open_legacy := false    # jump straight to the Legacy tree on the next load
 var fx_cache := {}             # game.gd's attack-effect meshes, materials and textures, kept across scene reloads
+var sound_cache := {}          # game.gd's sounds and music, loaded once per run (see game.gd _sound)
 var data := {"unlocked": ["mammoth_valley"], "stars": {}, "hero": "ugo", "tab": "", "legacy_xp": 0, "perks": {},
 	"settings": DEFAULT_SETTINGS.duplicate(), "cleared": [], "timeline": 1}
 var legacy: Dictionary = {}       # data/legacy.json
