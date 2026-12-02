@@ -244,6 +244,26 @@ func _icon_tex(id: String) -> Texture2D:
 	return _res("res://assets/ui/icon_%s.png" % id)
 
 
+## A map's painted ground for a menu picture. Builds that ship their art as packs (game/packs.gd) keep the
+## full grounds in the map packs, so their menus show the small copy (assets/ui/thumb_<map>.jpg, made by
+## tools/gen_thumbs.py); builds in one piece show the ground itself, as before.
+func _menu_ground(mid: String) -> Texture2D:
+	var thumb := "res://assets/ui/thumb_%s.jpg" % mid
+	if Packs.split and ResourceLoader.exists(thumb):
+		return _res(thumb) as Texture2D
+	var full := "res://assets/textures/ground_%s.png" % mid
+	return load(full) as Texture2D if Packs.has(full) else null
+
+
+## The part of a map's ground its menu card shows.
+func _map_card_tex(mid: String) -> AtlasTexture:
+	var at := AtlasTexture.new()
+	at.atlas = _menu_ground(mid)
+	var k := float(at.atlas.get_width()) / 2560.0 if at.atlas != null else 1.0
+	at.region = Rect2(312 * k, 234 * k, 1560 * k, 884 * k)
+	return at
+
+
 func _mat(key: String, color: Color, opts: Dictionary = {}) -> StandardMaterial3D:
 	if mats.has(key):
 		return mats[key]
@@ -389,7 +409,7 @@ func _build_world() -> void:
 	gm.texture_filter = BaseMaterial3D.TEXTURE_FILTER_LINEAR_WITH_MIPMAPS_ANISOTROPIC
 	var gmat: Material = gm
 	var lava_path := "res://assets/textures/ground_%s_lava.png" % map_id
-	if ResourceLoader.exists(lava_path):
+	if Packs.has(lava_path):
 		# v0.9.21: the painted lava (cracks, molten pools) glows and flows (tools/lava_mask.py makes the mask)
 		var lg := ShaderMaterial.new()
 		lg.shader = load("res://game/shaders/ground_lava.gdshader")
@@ -398,7 +418,7 @@ func _build_world() -> void:
 		lg.set_shader_parameter("tint", gm.albedo_color)
 		gmat = lg
 	var water_path := "res://assets/textures/ground_%s_water.png" % map_id
-	if ResourceLoader.exists(water_path):
+	if Packs.has(water_path):
 		# v0.9.28: the painted rivers, lakes and ponds move (tools/water_mask.py makes the mask and the flow map)
 		var wg := ShaderMaterial.new()
 		wg.shader = load("res://game/shaders/ground_water.gdshader")
@@ -760,7 +780,7 @@ func _build_portal(p: Vector2, dir: Vector2, pi := 0) -> Node3D:
 ## The HQ time portal (tools/blender/hq/decor_build.py --theme portal): meshes "Portal" and "PortalLights".
 var _portal_lib := {}
 func _portal_kit() -> Dictionary:
-	if _portal_lib.is_empty() and ResourceLoader.exists("res://assets/decor/time_portal.glb"):
+	if _portal_lib.is_empty() and Packs.has("res://assets/decor/time_portal.glb"):
 		var src := _inst("res://assets/decor/time_portal.glb")
 		for mi in src.find_children("*", "MeshInstance3D", true, false):
 			_portal_lib[str(mi.name)] = _kit_outline((mi as MeshInstance3D).mesh, false)
@@ -1417,7 +1437,7 @@ func _build_city(p: Vector2) -> void:
 ## baked mesh with the HQ outline; fires burn in the bronze braziers before the towers.
 func _city_kit(p: Vector2) -> bool:
 	var path := "res://assets/decor/bronze_city.glb"
-	if not _style2() or not ResourceLoader.exists(path):
+	if not _style2() or not Packs.has(path):
 		return false
 	var src := _inst(path)
 	var mi := src.find_child("City", true, false) as MeshInstance3D
@@ -1440,7 +1460,7 @@ func _city_kit(p: Vector2) -> bool:
 ## towers, roundhouses and a granary inside; fires burn in the iron baskets before the towers, smoke rises off a roof.
 func _iron_city_kit(p: Vector2) -> bool:
 	var path := "res://assets/decor/iron_city.glb"
-	if not _style2() or not ResourceLoader.exists(path):
+	if not _style2() or not Packs.has(path):
 		return false
 	var src := _inst(path)
 	var mi := src.find_child("City", true, false) as MeshInstance3D
@@ -1465,7 +1485,7 @@ func _iron_city_kit(p: Vector2) -> bool:
 ## under terracotta roofs and a temple's front inside. Fires burn in the bronze braziers before the towers.
 func _classical_city_kit(p: Vector2) -> bool:
 	var path := "res://assets/decor/classical_city.glb"
-	if not _style2() or not ResourceLoader.exists(path):
+	if not _style2() or not Packs.has(path):
 		return false
 	var src := _inst(path)
 	var mi := src.find_child("City", true, false) as MeshInstance3D
@@ -1490,7 +1510,7 @@ func _classical_city_kit(p: Vector2) -> bool:
 ## smoke rises from a chimney.
 func _medieval_city_kit(p: Vector2) -> bool:
 	var path := "res://assets/decor/medieval_city.glb"
-	if not _style2() or not ResourceLoader.exists(path):
+	if not _style2() or not Packs.has(path):
 		return false
 	var src := _inst(path)
 	var mi := src.find_child("City", true, false) as MeshInstance3D
@@ -1513,7 +1533,7 @@ func _medieval_city_kit(p: Vector2) -> bool:
 ## v0.9.61: the Gunpowder city: a star fort's gate (bastions, the drawbridge, braziers either side, barracks and a church).
 func _gunpowder_city_kit(p: Vector2) -> bool:
 	var path := "res://assets/decor/gunpowder_city.glb"
-	if not _style2() or not ResourceLoader.exists(path):
+	if not _style2() or not Packs.has(path):
 		return false
 	var src := _inst(path)
 	var mi := src.find_child("City", true, false) as MeshInstance3D
@@ -1537,7 +1557,7 @@ func _gunpowder_city_kit(p: Vector2) -> bool:
 ## baskets, gas lamps, sawtooth sheds, an engine house and three tall smokestacks).
 func _industrial_city_kit(p: Vector2) -> bool:
 	var path := "res://assets/decor/industrial_city.glb"
-	if not _style2() or not ResourceLoader.exists(path):
+	if not _style2() or not Packs.has(path):
 		return false
 	var src := _inst(path)
 	var mi := src.find_child("City", true, false) as MeshInstance3D
@@ -1562,7 +1582,7 @@ func _industrial_city_kit(p: Vector2) -> bool:
 ## open, sandbag and HESCO walls, floodlights, the radar mast, the flag, a watchtower and a netted vehicle bay.
 func _modern_city_kit(p: Vector2) -> bool:
 	var path := "res://assets/decor/modern_city.glb"
-	if not _style2() or not ResourceLoader.exists(path):
+	if not _style2() or not Packs.has(path):
 		return false
 	var src := _inst(path)
 	var mi := src.find_child("City", true, false) as MeshInstance3D
@@ -1599,7 +1619,7 @@ func _modern_city_kit(p: Vector2) -> bool:
 ## the great violet holo-emblem over its roof, a drone on its pad, dishes and a mast.
 func _digital_city_kit(p: Vector2) -> bool:
 	var path := "res://assets/decor/digital_city.glb"
-	if not _style2() or not ResourceLoader.exists(path):
+	if not _style2() or not Packs.has(path):
 		return false
 	var src := _inst(path)
 	var mi := src.find_child("City", true, false) as MeshInstance3D
@@ -1637,7 +1657,7 @@ func _digital_city_kit(p: Vector2) -> bool:
 ## v0.9.88: the Resistance's forward camp at the end of every Data Center road (decor_datacenter.py camp_city)
 func _datacenter_city_kit(p: Vector2) -> bool:
 	var path := "res://assets/decor/datacenter_city.glb"
-	if not _style2() or not ResourceLoader.exists(path):
+	if not _style2() or not Packs.has(path):
 		return false
 	var src := _inst(path)
 	var mi := src.find_child("City", true, false) as MeshInstance3D
@@ -2208,7 +2228,7 @@ const MARK_SMOKE := {"Tank_A": Vector3(0.8, 1.98, -0.45), "Tank_B": Vector3(-1.0
 
 ## v0.9.28: a theme's HQ kit is used once its GLB is in the game.
 func _v2_kit(th: String) -> bool:
-	return _style2() and DECOR_V2.has(th) and ResourceLoader.exists("res://assets/decor/%s.glb" % str(DECOR_V2[th].kit))
+	return _style2() and DECOR_V2.has(th) and Packs.has("res://assets/decor/%s.glb" % str(DECOR_V2[th].kit))
 
 
 ## How far p is from the nearest river's bank (negative: in the water).
@@ -2530,7 +2550,7 @@ func _swap_baked_decor() -> void:
 	if not _style2() or _v2_kit(str(map.get("theme", ""))):
 		return
 	var path := "res://assets/decor/maps/%s.glb" % map_id
-	if not ResourceLoader.exists(path):
+	if not Packs.has(path):
 		return
 	var list := _decor_static()
 	var baked := _inst(path)
@@ -3375,7 +3395,7 @@ func _add_unit_deco(n: Node3D) -> void:
 	var buff := Sprite3D.new()
 	buff.name = "Buff"
 	var bp := "res://assets/ui/badge_%s.png" % (sim.hero_id if sim != null else "")
-	buff.texture = _res(bp) if ResourceLoader.exists(bp) else null
+	buff.texture = _res(bp) if Packs.has(bp) else null
 	buff.billboard = BaseMaterial3D.BILLBOARD_ENABLED
 	buff.no_depth_test = true
 	buff.render_priority = 2
@@ -9006,7 +9026,7 @@ func _maya_jets(smoke: Vector3, ids: Array, pts: Array) -> void:
 	var path := "res://assets/decor/ally_jet.glb"
 	for j in 2:
 		var jn: Node3D
-		if ResourceLoader.exists(path):
+		if Packs.has(path):
 			jn = _inst(path)
 			add_child(jn)
 		else:
@@ -11307,7 +11327,7 @@ func _build_hud() -> void:
 			return
 		Progress.current_map = ""
 		Progress.open_map_select = false
-		get_tree().reload_current_scene())
+		Packs.travel())
 	overlay.visible = false
 
 	# --- main menu (title): the newest era plays itself in the background
@@ -11634,7 +11654,7 @@ const SCRAP_KEYS := {"Stone Age": "stone", "Bronze Age": "bronze", "Iron Age": "
 	"Digital Age": "digital", "The Data Center": "datacenter"}
 func _scrap_tex(era: String) -> Texture2D:
 	var path := "res://assets/ui/scrap_%s.png" % str(SCRAP_KEYS.get(era, "stone"))
-	return _res(path if ResourceLoader.exists(path) else "res://assets/ui/icon_scrap.png") as Texture2D
+	return _res(path if Packs.has(path) else "res://assets/ui/icon_scrap.png") as Texture2D
 
 
 ## Currency in a gold-framed glass pill: the icon pops out on the left, a green gem "+" on the right.
@@ -11888,7 +11908,7 @@ func _build_main_menu(root: Control) -> void:
 		_medallion(_res("res://assets/ui/mm_play.png"), "PLAY", Color(0.55, 0.95, 0.3), Color(0.08, 0.45, 0.06), 236,
 			func():
 				Progress.current_map = cm
-				get_tree().reload_current_scene(),
+				Packs.travel(),
 			{"rim": "res://assets/ui/mm_rim_play.png", "icon_frac": 0.5, "icon_dy": 0.0, "play": true, "label_size": 40, "phase": 0.4,
 			"sub": "%s  -  Map %d" % [str(cme.get("name", "")), map_order.find(cm) + 1]}),
 		_medallion(_res("res://assets/ui/mm_upgrade.png"), "UPGRADES", Color(0.45, 0.85, 1.0), Color(0.06, 0.3, 0.62), 166,
@@ -12244,6 +12264,43 @@ func _model_viewer(path: String, size: Vector2) -> SubViewportContainer:
 	svc.stretch = true
 	svc.custom_minimum_size = size
 	svc.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	if Packs.has(path):
+		_fill_model_viewer(svc, path)
+	else:
+		_model_viewer_later(svc, path)
+	return svc
+
+
+## Builds that ship their art as packs (game/packs.gd): a tower or hero from another age isn't in memory.
+## Its portrait stands in while its pack is fetched, then the 3D model takes over.
+func _model_viewer_later(svc: SubViewportContainer, path: String) -> void:
+	var id := path.get_file().get_basename()
+	var icon_path := "res://assets/ui/%s_%s.png" % ["face" if "/heroes/" in path else "icon", id]
+	var hold := CenterContainer.new()
+	hold.set_anchors_preset(Control.PRESET_FULL_RECT)
+	hold.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	svc.add_child(hold)
+	var v := VBoxContainer.new()
+	v.add_theme_constant_override("separation", 10)
+	hold.add_child(v)
+	if ResourceLoader.exists(icon_path):
+		var ic := _icon(_res(icon_path) as Texture2D, 200)
+		ic.modulate = Color(1, 1, 1, 0.75)
+		v.add_child(ic)
+	var note := _label("LOADING MODEL...", 20, Color(0.78, 0.83, 0.9), 5)
+	note.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	v.add_child(note)
+	var ok: bool = await Packs.ensure([Packs.pack_of(path)])
+	if not is_instance_valid(svc) or not svc.is_inside_tree():
+		return
+	if ok:
+		hold.queue_free()
+		_fill_model_viewer(svc, path)
+	else:
+		note.text = "MODEL NOT LOADED"
+
+
+func _fill_model_viewer(svc: SubViewportContainer, path: String) -> void:
 	var vp := SubViewport.new()
 	vp.own_world_3d = true
 	vp.transparent_bg = true
@@ -12300,7 +12357,6 @@ func _model_viewer(path: String, size: Vector2) -> SubViewportContainer:
 	var tw := pivot.create_tween().set_loops()
 	tw.tween_property(pivot, "rotation:y", 0.65, 4.5).from(-0.65).set_trans(Tween.TRANS_SINE).set_ease(Tween.EASE_IN_OUT)
 	tw.tween_property(pivot, "rotation:y", -0.65, 4.5).set_trans(Tween.TRANS_SINE).set_ease(Tween.EASE_IN_OUT)
-	return svc
 
 
 ## Card model viewers come alive: HQ models play their Idle (and now and then their combat loop), the others breathe,
@@ -12486,7 +12542,7 @@ func _robot_roster(mid: String, intro := false) -> void:
 		var h := HBoxContainer.new()
 		h.add_theme_constant_override("separation", 12)
 		card.add_child(h)
-		var ic := _icon(_res("res://assets/ui/icon_%s.png" % t) as Texture2D if ResourceLoader.exists("res://assets/ui/icon_%s.png" % t) else ICON_WAVE, 120)
+		var ic := _icon(_res("res://assets/ui/icon_%s.png" % t) as Texture2D if Packs.has("res://assets/ui/icon_%s.png" % t) else ICON_WAVE, 120)
 		var holder := Control.new()          # portrait with room on top for the NEW! sign over its head
 		holder.custom_minimum_size = Vector2(120, 150)
 		holder.size_flags_vertical = Control.SIZE_SHRINK_CENTER
@@ -13395,7 +13451,7 @@ func _build_map_select(root: Control) -> void:
 			Progress.unlock_all(map_order)
 			Progress.current_map = ""
 			Progress.open_map_select = true
-			get_tree().reload_current_scene())
+			Packs.travel())
 		brow.add_child(dev)
 	box.move_child(brow, 0)   # keep Legacy / Settings / New Timeline visible without scrolling
 	map_select.visible = false
@@ -13437,9 +13493,7 @@ func _map_card(row: HBoxContainer, m: Dictionary) -> void:
 	var thumb_holder := Control.new()
 	thumb_holder.custom_minimum_size = Vector2(362, 180)
 	v.add_child(thumb_holder)
-	var at := AtlasTexture.new()
-	at.atlas = load("res://assets/textures/ground_%s.png" % mid)
-	at.region = Rect2(312, 234, 1560, 884)
+	var at := _map_card_tex(mid)
 	var thumb := TextureRect.new()
 	thumb.texture = at
 	thumb.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
@@ -13476,7 +13530,7 @@ func _map_card(row: HBoxContainer, m: Dictionary) -> void:
 		_sfx("click")
 		Progress.save()
 		Progress.current_map = mid
-		get_tree().reload_current_scene())
+		Packs.travel())
 	v.add_child(go)
 
 
@@ -14019,7 +14073,7 @@ func _results_unlock_page(box: VBoxContainer, newly: String) -> void:
 	var me := _map_entry(newly)
 	var new_era := str(me.get("era", "")) != _era()
 	_results_title(box, "NEW AGE UNLOCKED!" if new_era else "NEW MAP UNLOCKED!", Color(0.6, 1.0, 0.6), 60)
-	var tex = load("res://assets/textures/ground_%s.png" % newly)
+	var tex = _menu_ground(newly)
 	if tex != null:
 		var tr := TextureRect.new()
 		tr.texture = tex
@@ -14060,10 +14114,10 @@ func _results_actions_page(box: VBoxContainer, won: bool, newly: String) -> void
 		var ne := str(_map_entry(nm).get("era", "")) != _era()
 		add.call("ENTER THE %s" % str(_map_entry(nm).get("era", "")).to_upper() if ne else "NEXT MAP", Color(0.2, 0.58, 0.18), func():
 			Progress.current_map = nm
-			get_tree().reload_current_scene())
+			Packs.travel())
 	add.call("PLAY AGAIN", Color(0.24, 0.4, 0.62), func():
 		Progress.current_map = map_id
-		get_tree().reload_current_scene())
+		Packs.travel())
 	if won:
 		add.call("ENDLESS MODE", Color(0.5, 0.28, 0.6), func():
 			sim.endless = true
@@ -14074,7 +14128,7 @@ func _results_actions_page(box: VBoxContainer, won: bool, newly: String) -> void
 	add.call("MAIN MENU", Color(0.24, 0.3, 0.44), func():
 		Progress.current_map = ""
 		Progress.open_map_select = false
-		get_tree().reload_current_scene())
+		Packs.travel())
 	if won and not demo and Progress.can_new_timeline(map_order):
 		add.call("BEGIN A NEW TIMELINE", Color(0.5, 0.2, 0.62), func(): _confirm_new_timeline())
 	_results_prep(box, won, newly)
@@ -14345,7 +14399,7 @@ func _era_reveal(era: String) -> void:
 	bg.set_anchors_preset(Control.PRESET_FULL_RECT)
 	bg.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	root.add_child(bg)
-	var gtex = load("res://assets/textures/ground_%s.png" % _first_map_of(era))
+	var gtex = _menu_ground(_first_map_of(era))
 	if gtex != null:
 		var gr := TextureRect.new()
 		gr.texture = gtex
@@ -14488,7 +14542,7 @@ func _era_reveal(era: String) -> void:
 		it.add_theme_constant_override("separation", 0)
 		it.custom_minimum_size = Vector2(160 if not boss else 210, 0)
 		var path := "res://assets/ui/icon_%s.png" % t
-		var ic := _icon(_res(path) as Texture2D if ResourceLoader.exists(path) else ICON_WAVE, 110 if boss else 92)
+		var ic := _icon(_res(path) as Texture2D if Packs.has(path) else ICON_WAVE, 110 if boss else 92)
 		ic.size_flags_horizontal = Control.SIZE_SHRINK_CENTER
 		it.add_child(ic)
 		var nl := _label(str(defs.enemies[t].name), 22, Color(1.0, 0.62, 0.55) if boss else Color.WHITE, 6)
@@ -14518,9 +14572,7 @@ func _era_reveal(era: String) -> void:
 		fs.set_content_margin_all(3)
 		fr.add_theme_stylebox_override("panel", fs)
 		it.add_child(fr)
-		var at := AtlasTexture.new()
-		at.atlas = load("res://assets/textures/ground_%s.png" % mid)
-		at.region = Rect2(312, 234, 1560, 884)
+		var at := _map_card_tex(str(mid))
 		var th := TextureRect.new()
 		th.texture = at
 		th.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
@@ -14557,7 +14609,7 @@ func _era_reveal(era: String) -> void:
 		Progress.data.tab = era
 		Progress.save()
 		Progress.current_map = _first_map_of(era)
-		get_tree().reload_current_scene())
+		Packs.travel())
 	br.add_child(enter)
 	var tbtn := _button("TOWERS", Color(0.18, 0.36, 0.66), 30)
 	tbtn.custom_minimum_size = Vector2(250, 92)
@@ -14876,12 +14928,12 @@ func _build_pause_menu(root: Control) -> void:
 		["RESTART MAP", Color(0.24, 0.4, 0.62), func():
 			_award(false)
 			Progress.current_map = map_id
-			get_tree().reload_current_scene()],
+			Packs.travel()],
 		["QUIT TO MAIN MENU", Color(0.55, 0.26, 0.18), func():
 			_award(false)
 			Progress.current_map = ""
 			Progress.open_map_select = false
-			get_tree().reload_current_scene()],
+			Packs.travel()],
 	]
 	for it in items:
 		var b := _button(it[0], it[1], 34)
@@ -15108,7 +15160,7 @@ func _open_settings() -> void:
 		Progress.current_map = ""
 		Progress.open_map_select = false
 		get_tree().paused = false
-		get_tree().reload_current_scene())
+		Packs.travel())
 	box.add_child(reset)
 	var done := _button("DONE", Color(0.2, 0.58, 0.18), 34)
 	done.custom_minimum_size = Vector2(0, 84)
@@ -15166,7 +15218,7 @@ func _confirm_new_timeline() -> void:
 		Progress.start_new_timeline(map_order)
 		Progress.current_map = ""
 		Progress.open_map_select = true
-		get_tree().reload_current_scene())
+		Packs.travel())
 	row.add_child(yes)
 
 
