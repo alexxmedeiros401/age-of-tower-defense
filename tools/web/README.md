@@ -5,10 +5,16 @@ browser holds about one map's art at a time. Windows and Android are not affecte
 
 ```
 python3 tools/web/build_web.py            # exports build/web-pc, checks it, prints the sizes
+python3 tools/web/build_web.py --preset "Web Mobile" --out build/web-mobile   # the phone tier (ETC2 textures)
 hb size && hb pack                        # in the repo root: the arcade pack (chunk rules are in homebrewt.json)
 ```
 
 Needs Godot 4.7.2 with export templates (`--godot PATH` or `GODOT=PATH`) and the project imported once.
+
+The pack has two tiers (`homebrewt.json`): `pc` (S3TC/BPTC textures) and `mobile` (ETC2). The arcade gives each
+device its tier. The mobile preset also carries the `mobile` feature, so the game uses its phone settings (no MSAA).
+The mobile tier only draws correctly where the browser supports ETC2 textures, which phones do and desktop Chrome
+mostly doesn't: to look at it on a PC, run it natively (see Checks) rather than in a desktop browser.
 
 ## What goes where
 
