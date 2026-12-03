@@ -16,6 +16,26 @@ device its tier. The mobile preset also carries the `mobile` feature, so the gam
 The mobile tier only draws correctly where the browser supports ETC2 textures, which phones do and desktop Chrome
 mostly doesn't: to look at it on a PC, run it natively (see Checks) rather than in a desktop browser.
 
+## Loading screens
+
+Two screens that look like one:
+
+- **First launch** is the web page itself, `tools/web/shell.html` (the presets' custom HTML shell): the time-portal key art,
+  the logo, a bar for the engine and core download ("STEP 1 OF 2"), and a tip that changes every few seconds.
+- **Every scene change** is `game/loading.gd`. Going Home it shows the same key art and logo (the first time as
+  "STEP 2 OF 2", carrying on from the page); going to a map it shows that map's picture, age, name and briefing line.
+  It is on screen even when nothing needs downloading, so a scene load never looks like a frozen frame.
+
+The page stays up until the game calls `window.aotdLoadingShown()`, which `loading.gd` does once its own screen has been
+drawn, so there is no gap between the two (8 seconds after the engine starts the page lets go anyway).
+
+- Tips live in `data/tips.json`. The game reads the file; `build_web.py` writes the same list into the page.
+- The page's art is `tools/web/loading/loading_*` (copied to the root of the build, so it is in the start chunk);
+  the game's copy of the key art is `assets/ui/loading_keyart.jpg`. To redo the key art, capture the Home scene with
+  no menu over it: `godot --path . -- --shoot-menu --shoot-keyart` (saves `keyart.png` in the user folder).
+- To look at the in-game screen without a web build:
+  `godot --path . res://game/loading.tscn -- --shoot-loading[=<map id>] [--loading-first] [--loading-ready]`.
+
 ## What goes where
 
 | Pack | Holds | File |

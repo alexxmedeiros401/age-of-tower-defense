@@ -1,0 +1,16 @@
+{
+  "tips": [
+    "Your hero joins every match for free. Place it first.",
+    "Stars: 1 for a win, 2 if you lose 50 lives or fewer, 3 if you lose 10 or fewer.",
+    "At tier 3 a tower picks Path A or Path B. The other path locks for that tower.",
+    "Armor takes a flat chunk off every hit. Bring heavy hitters for armored robots.",
+    "Every tower you unlock gives all towers in that age bonus damage.",
+    "Heros earn XP only from robots they destroy themselves. Put yours where the fighting is.",
+    "Lost a map? The waves you cleared still pay Scrap and Time Shards.",
+    "Time Shards buy new heros. Earn them from maps and hero level-ups.",
+    "Auto-start sends the next wave 2 seconds after the last one is cleared.",
+    "Every hero fights at full strength in any age.",
+    "Each age has its own Scrap. Spend it to unlock that age's towers in order.",
+    "Beat a map to unlock the next one."
+  ]
+}

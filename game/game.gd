@@ -15571,6 +15571,14 @@ func _shoot_menu() -> void:
 		print("UI new_age after opening=%s" % Progress.new_age())
 		get_tree().quit()
 		return
+	if "--shoot-keyart" in OS.get_cmdline_user_args():
+		# the Home scene with no menu over it: the backdrop of the loading screens (tools/web/loading/make_art.sh)
+		title_screen.visible = false
+		for i in 6:
+			await get_tree().process_frame
+		await _shot("keyart.png")
+		get_tree().quit()
+		return
 	await _shot("menu_main.png")
 	_open_workshop("")
 	for i in 4:

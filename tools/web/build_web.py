@@ -126,6 +126,25 @@ def godot(args, exe):
 
 
 # ---------------------------------------------------------------------------------------------- build
+def loading_screen(out):
+    """The first-launch loading screen (tools/web/shell.html): puts its art beside index.html and its tips in it.
+
+    The art goes at the root of the build, so it is part of the start chunk, and the tips are the game's own
+    (data/tips.json), so the page and the in-game loading screen never drift apart."""
+    art = os.path.join(ROOT, "tools", "web", "loading")
+    for name in sorted(os.listdir(art)):
+        if name.startswith("loading_") and not name.endswith(".import"):
+            shutil.copyfile(os.path.join(art, name), os.path.join(out, name))
+    page = os.path.join(out, "index.html")
+    html = open(page, encoding="utf-8").read()
+    tips = json.load(open(os.path.join(ROOT, "data", "tips.json"), encoding="utf-8"))["tips"]
+    marker = re.compile(r"/\*AOTD_TIPS\*/.*?/\*END_AOTD_TIPS\*/", re.S)
+    if not marker.search(html):
+        raise SystemExit("index.html has no tips marker: is the preset's custom HTML shell tools/web/shell.html?")
+    html = marker.sub(lambda _m: json.dumps(tips, ensure_ascii=False).replace("</", "<\\/"), html, count=1)
+    open(page, "w", encoding="utf-8").write(html)
+
+
 def export_all(args, plan):
     out = os.path.join(ROOT, args.out)
     packs = plan["packs"]
@@ -148,6 +167,7 @@ def export_all(args, plan):
         code, bad = godot(["--export-release", args.preset, os.path.join(out, "index.html")], args.godot)
         if code != 0 or not os.path.exists(os.path.join(out, "index.pck")):
             raise SystemExit("core export failed:\n" + "\n".join(bad))
+        loading_screen(out)
     try:
         open(PRESETS, "w", encoding="utf-8").write(with_pack_presets(original, args.preset, packs))
         for i, p in enumerate(packs):
