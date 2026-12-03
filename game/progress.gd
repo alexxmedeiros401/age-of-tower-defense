@@ -29,15 +29,17 @@ func _ready() -> void:
 		for p in br.perks:
 			_perk_defs[p.id] = p
 	var had_legacy := false
+	var d = null
 	if FileAccess.file_exists(SAVE_PATH):
 		var f := FileAccess.open(SAVE_PATH, FileAccess.READ)
-		var d = JSON.parse_string(f.get_as_text())
-		if d is Dictionary:
-			if d.has("evo_xp") and not d.has("legacy_xp"):   # v0.5.0 called it Evolution
-				d["legacy_xp"] = d["evo_xp"]
-			d.erase("evo_xp")
-			had_legacy = d.has("legacy_xp")
-			data.merge(d, true)
+		d = JSON.parse_string(f.get_as_text())
+	d = _newer_of(d if d is Dictionary else null, _cloud_load())
+	if d is Dictionary:
+		if d.has("evo_xp") and not d.has("legacy_xp"):   # v0.5.0 called it Evolution
+			d["legacy_xp"] = d["evo_xp"]
+		d.erase("evo_xp")
+		had_legacy = d.has("legacy_xp")
+		data.merge(d, true)
 	var st: Dictionary = data.settings
 	for k in DEFAULT_SETTINGS:
 		if not st.has(k):
@@ -87,9 +89,57 @@ func _map_meta() -> Dictionary:
 
 
 func save() -> void:
+	data.rev = int(data.get("rev", 0)) + 1       # counts saves: the newer of two copies is the one with more
 	var f := FileAccess.open(SAVE_PATH, FileAccess.WRITE)
 	if f != null:
 		f.store_string(JSON.stringify(data))
+	_cloud_save()
+
+
+# ---------------------------------------------------------------- the arcade's account save
+## In Homebrew Arcade every player has one save slot on their account (window.homebrew.save / load). The game writes
+## each save there as well as to this device, and at start takes whichever copy has been saved more often, so progress
+## follows the player to another device and survives the browser's storage being cleared. Anywhere else these do nothing.
+const DEVICE_ONLY := ["booting"]              # the crash guard is about this device, not the player
+
+var _cloud := -1                              # -1 not asked yet, 0 no account save here, 1 there is one
+
+func _has_cloud() -> bool:
+	if _cloud < 0:
+		_cloud = 1 if OS.has_feature("web") and bool(JavaScriptBridge.eval(
+			"!!(window.homebrew && typeof window.homebrew.save === 'function' && typeof window.homebrew.load === 'function')", true)) else 0
+	return _cloud == 1
+
+
+func _cloud_load():
+	if not _has_cloud():
+		return null
+	var s := str(JavaScriptBridge.eval("(function(){try{var v=window.homebrew.load();return v?JSON.stringify(v):'';}catch(e){return '';}})()", true))
+	var d = JSON.parse_string(s) if s != "" else null
+	return d if d is Dictionary else null
+
+
+func _cloud_save() -> void:
+	if not _has_cloud():
+		return
+	var copy: Dictionary = data.duplicate(true)
+	for k in DEVICE_ONLY:
+		copy.erase(k)
+	JavaScriptBridge.eval("(function(){try{window.homebrew.save(JSON.parse(%s));}catch(e){}})()" % JSON.stringify(JSON.stringify(copy)), true)
+
+
+## The save to start from: this device's, unless the account's has been saved more often. The graphics level and the
+## crash guard always stay this device's own.
+func _newer_of(local, cloud):
+	if not (cloud is Dictionary) or (local is Dictionary and int(cloud.get("rev", 0)) <= int(local.get("rev", 0))):
+		return local
+	if local is Dictionary:
+		for k in DEVICE_ONLY:
+			if local.has(k):
+				cloud[k] = local[k]
+		if local.get("settings") is Dictionary and cloud.get("settings") is Dictionary and local.settings.has("gfx"):
+			cloud.settings.gfx = local.settings.gfx
+	return cloud
 
 
 # ---------------------------------------------------------------- maps
@@ -177,10 +227,12 @@ func gfx_level() -> int:
 ## but keeps settings, so the tester starts over as a brand-new player.
 func reset_progress() -> void:
 	var keep: Dictionary = data.settings.duplicate(true)
+	var rev := int(data.get("rev", 0))            # the save counter carries on, so the wipe beats older copies on the account
 	data = {"unlocked": ["mammoth_valley"], "stars": {}, "hero": "ugo", "tab": "", "legacy_xp": 0, "perks": {},
 		"settings": keep, "cleared": [], "timeline": 1, "towers": [], "scrap": {}, "owned_heroes": ["ugo"], "shards": 0, "hero_xp": {},
-		"seen_maps": [], "seen_robots": []}
+		"seen_maps": [], "seen_robots": [], "rev": rev}
 	save()
+	Arcade.restore()                              # what was bought with Fizz for good comes straight back
 
 
 # ---------------------------------------------------------------- robots seen (first-visit intro)
@@ -502,6 +554,7 @@ func start_new_timeline(map_order: Array) -> void:
 	data.towers = []
 	data.scrap = {}
 	data.erase("new_age")
+	Arcade.regrant_kits()
 	save()
 
 

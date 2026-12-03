@@ -687,6 +687,36 @@ func wave_active() -> bool:
 	return false
 
 
+## Second Wind (a paid continue, once per match): the base stands again with `to_lives` lives, every robot on the map
+## or still to come is cleared away, and the earliest wave that wasn't finished is ready to be sent again. (If the robot
+## that broke the base was the last of its wave, that wave is over: nothing is replayed, and on the last wave it's a win.)
+## A win after it can't count as losing fewer than start_lives - to_lives lives, so it never earns 3 stars.
+func second_wind_wave() -> int:
+	var back := wave + 1
+	for w in wave_remaining:
+		back = mini(back, int(w))
+	return back
+
+
+func second_wind(to_lives: int) -> bool:
+	if state != "lost" or to_lives < 1:
+		return false
+	var back := second_wind_wave()
+	enemies.clear()
+	projectiles.clear()
+	spawn_queue.clear()
+	wave_remaining.clear()
+	pending_quakes.clear()
+	wave = maxi(0, back - 1)
+	lives = mini(to_lives, start_lives)
+	state = "ready"
+	events.append({"e": "second_wind", "lives": lives, "wave": wave + 1})
+	if wave >= total_waves and not endless:
+		state = "won"
+		events.append({"e": "victory"})
+	return true
+
+
 func can_start_wave() -> bool:
 	if state == "lost":
 		return false

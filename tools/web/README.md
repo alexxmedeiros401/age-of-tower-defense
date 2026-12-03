@@ -6,6 +6,7 @@ browser holds about one map's art at a time. Windows and Android are not affecte
 ```
 python3 tools/web/build_web.py            # exports build/web-pc, checks it, prints the sizes
 python3 tools/web/build_web.py --preset "Web Mobile" --out build/web-mobile   # the phone tier (ETC2 textures)
+python3 tools/web/build_web.py --core-only   # only scripts, data or UI changed: re-export the core, keep the packs
 hb size && hb pack                        # in the repo root: the arcade pack (chunk rules are in homebrewt.json)
 ```
 
@@ -35,6 +36,34 @@ drawn, so there is no gap between the two (8 seconds after the engine starts the
   no menu over it: `godot --path . -- --shoot-menu --shoot-keyart` (saves `keyart.png` in the user folder).
 - To look at the in-game screen without a web build:
   `godot --path . res://game/loading.tscn -- --shoot-loading[=<map id>] [--loading-first] [--loading-ready]`.
+
+## Fizz (what the game sells in the arcade)
+
+`game/arcade.gd` (autoload `Arcade`) is the game's side of the arcade's bridge, `window.homebrew`. Outside the arcade
+(Windows, Android, a plain web page) `Arcade.on` is false and nothing about Fizz shows anywhere.
+
+| Item | Fizz | Sold | Arcade id | Where |
+| --- | --- | --- | --- | --- |
+| Second Wind | 150 | once per match | none (one-time) | when the base falls: 50 lives, the map cleared, the lost wave again |
+| Age Kit | 300 | once per age | `kit_<age>` | TOWERS screen: 420 Scrap, that age's first two tower unlocks |
+| A hero | 400 + 100 per age, to 1,200 | once each | `hero_<id>` | the hero's card, beside the Time Shard price (age reached) |
+| Time Shards | 100 / 450 / 2,000 for 100 / 500 / 2,500 | any number | none (one-time) | SHOP: the + beside Time Shards on Home |
+| Supporter Pack | 1,500 | once | `supporter` | SHOP: Mara Stonecaller, 1,000 Time Shards, the Supporter star |
+
+Prices and amounts are the constants at the top of `game/arcade.gd`. Nothing sold changes damage, lives or score
+(the arcade forbids score boosts), nothing is random, and a win after a Second Wind earns at most 2 stars.
+
+- Items with an id are permanent: the arcade remembers them. At start the game asks the arcade what the player owns
+  and hands over anything this save hasn't had yet (`fizz_applied` in the save stops a second hand-over). So they
+  come back on a new device and after RESET TO NEW PLAYER, and an Age Kit's Scrap comes back every new timeline.
+- The save is also written to the player's arcade account (`homebrew.save`). At start the game takes whichever
+  copy, this device's or the account's, has been saved more often (`rev` in the save).
+- In an arcade test build purchases go through without spending Fizz, and the free test buttons stay; in the
+  published game the "+500 SHARDS (test)" button is hidden.
+
+To try it without a browser: `godot -- --fake-arcade` (every purchase goes through) or
+`--fake-arcade=insufficient` (every purchase is refused). `--fake-arcade --test-fizz` buys one of everything on
+Home and checks what changed; add `--map=mammoth_valley` for the defeat, Second Wind, defeat run.
 
 ## What goes where
 

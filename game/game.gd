@@ -196,6 +196,8 @@ func _ready() -> void:
 		_shoot_ui()
 	elif "--shoot-menu" in OS.get_cmdline_user_args():
 		_shoot_menu()
+	if "--test-fizz" in OS.get_cmdline_user_args():
+		_test_fizz()
 	if "--autowin" in OS.get_cmdline_user_args():
 		_run_autowin()
 	elif demo:
@@ -5657,7 +5659,9 @@ func _handle_events() -> void:
 					_show_overlay(true)
 			"defeat":
 				if not attract:
-					_show_overlay(false)
+					_on_defeat()
+			"second_wind":
+				_second_wind_fx(ev)
 	sim.events.clear()
 
 
@@ -11810,11 +11814,14 @@ func _build_main_menu(root: Control) -> void:
 	cur.add_theme_constant_override("separation", 8)
 	cur.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	title_screen.add_child(cur)
-	cur.add_child(_currency_pill(ICON_SHARD, str(Progress.shards()), Color(0.9, 0.82, 1.0), func(): _open_heroes()))
+	cur.add_child(_currency_pill(ICON_SHARD, str(Progress.shards()), Color(0.9, 0.82, 1.0),
+		func(): _open_shop() if Arcade.on else _open_heroes()))
 	cur.add_child(_currency_pill(_scrap_tex(era_now), str(Progress.scrap(era_now)), Color(0.86, 0.94, 1.0), func(): _open_workshop("")))
 	var sl := _label("%s SCRAP" % era_now.to_upper(), 17, Color(0.82, 0.86, 0.92), 6)
 	sl.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
 	cur.add_child(sl)
+	if Arcade.supporter():
+		cur.add_child(_supporter_mark())
 	# ---- left column: settings, quit
 	var lcol := VBoxContainer.new()
 	lcol.anchor_top = 0.5
@@ -11990,6 +11997,8 @@ func _open_workshop(era: String, reuse: Control = null) -> void:
 	intro.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	intro.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	box.add_child(intro)
+	if Arcade.on and not Arcade.kit_owned(era) and Progress.next_unlock(era) != "":
+		box.add_child(_age_kit_row(era, dlg))
 	# every age has a tab; ages you haven't reached stay locked
 	var tabs := GridContainer.new()
 	tabs.columns = 5
@@ -12107,6 +12116,7 @@ func _hero_picker(parent: VBoxContainer) -> VBoxContainer:
 	box.add_theme_constant_override("separation", 10)
 	box.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	parent.add_child(box)
+	box.set_meta("hero_picker", true)
 	_fill_hero_picker(box)
 	return box
 
@@ -13267,6 +13277,8 @@ func _hero_detail(hid: String, picker_box: VBoxContainer) -> void:
 		var avail := Progress.hero_available(hd)
 		var have := Progress.shards()
 		btns.add_child(_hero_price_button(hd, picker_box, Vector2(420, 92), 32))
+		if Arcade.on and avail:
+			btns.add_child(_hero_fizz_button(hd, picker_box, Vector2(330, 92), 28))
 		var back2 := _button("BACK", Color(0.24, 0.3, 0.44), 30)
 		back2.custom_minimum_size = Vector2(240, 92)
 		back2.pressed.connect(func():
@@ -13313,6 +13325,7 @@ func _open_heroes() -> void:
 	var picker := _hero_picker(box)
 	var grant := _button("+%d SHARDS (test)" % int(Progress.workshop.shards.test_grant), Color(0.36, 0.26, 0.5), 18)
 	grant.custom_minimum_size = Vector2(240, 60)
+	grant.visible = not Arcade.on or Arcade.test_build        # never beside the Fizz shop in the published game
 	grant.pressed.connect(func():
 		_sfx("click")
 		Progress.add_shards(int(Progress.workshop.shards.test_grant))
@@ -16891,3 +16904,520 @@ func _drag_scroll_tick(delta: float) -> void:
 		_ds_fling = null
 		return
 	_ds_vel *= pow(0.05, delta)
+
+
+# ---------------------------------------------------------------- Homebrew Arcade: Fizz (see game/arcade.gd)
+# Everything here shows only inside Homebrew Arcade (Arcade.on). What is sold never changes damage, lives or score:
+# one continue per match, Scrap and Time Shards the game already hands out for playing, and heros.
+const ICON_FIZZ := preload("res://assets/ui/icon_fizz.png")
+const C_CREAM := Color(1.0, 0.96, 0.84)
+
+var second_wind_used := false        # one paid continue per match
+var fizz_busy := false               # a purchase is with the arcade (it asks the player to confirm)
+
+
+func _commas(n: int) -> String:
+	var s := str(absi(n))
+	var out := ""
+	while s.length() > 3:
+		out = "," + s.right(3) + out
+		s = s.left(s.length() - 3)
+	return ("-" if n < 0 else "") + s + out
+
+
+## A Fizz price: the flask, then the amount in cream, on a dark pill.
+func _fizz_pill(amount: int, font := 26) -> Control:
+	var pill := PanelContainer.new()
+	var sb := StyleBoxFlat.new()
+	sb.bg_color = Color(0.06, 0.07, 0.09, 0.96)
+	sb.border_color = Color(0.3, 0.85, 0.45, 0.55)
+	sb.set_border_width_all(2)
+	sb.set_corner_radius_all(200)
+	sb.content_margin_left = 12
+	sb.content_margin_right = 18
+	sb.content_margin_top = 4
+	sb.content_margin_bottom = 4
+	pill.add_theme_stylebox_override("panel", sb)
+	pill.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	pill.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	var h := HBoxContainer.new()
+	h.add_theme_constant_override("separation", 6)
+	h.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	pill.add_child(h)
+	var tex := Arcade.icon()
+	var ic := _icon(tex if tex != null else ICON_FIZZ, int(_fs(font) * 1.25))
+	ic.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	h.add_child(ic)
+	var l := _label(_commas(amount), font, C_CREAM, 0)
+	l.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	h.add_child(l)
+	return pill
+
+
+## A button whose face is `text` and then a Fizz price.
+func _fizz_button(text: String, amount: int, col: Color, font := 28) -> Button:
+	var b := _button("", col, font)
+	var c := CenterContainer.new()
+	c.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	c.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	b.add_child(c)
+	var h := HBoxContainer.new()
+	h.add_theme_constant_override("separation", 14)
+	h.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	c.add_child(h)
+	if text != "":
+		var l := _label(text, font, Color.WHITE, 7)
+		l.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		h.add_child(l)
+	h.add_child(_fizz_pill(amount, font - 4))
+	return b
+
+
+## One Fizz purchase. The arcade asks the player to confirm; `on_ok` runs once the Fizz is spent (or, for an item
+## that sells once, when the arcade says the player already owns it).
+func _fizz_buy(amount: int, item: String, id: String, on_ok: Callable) -> void:
+	if fizz_busy:
+		return
+	fizz_busy = true
+	_sfx("click")
+	var res: Dictionary = await Arcade.spend(amount, item, id)
+	fizz_busy = false
+	var why := str(res.get("reason", ""))
+	if bool(res.get("ok", false)) or (id != "" and why == "owned"):
+		on_ok.call()
+	elif why == "insufficient":
+		_sfx("error", -4.0, 0.0)
+		_notice("Not enough Fizz. You can get more in Homebrew Arcade.", Color(1.0, 0.82, 0.5))
+	elif why != "cancelled":
+		_sfx("error", -4.0, 0.0)
+		_notice("That purchase didn't go through. Try again.", Color(1.0, 0.6, 0.5))
+
+
+## A line across the top of the screen that draws above every open dialog (a toast sits under them), then fades.
+func _notice(text: String, col: Color) -> void:
+	var l := _label(text, 34, col, 9)
+	l.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	l.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	l.anchor_right = 1.0
+	l.offset_left = 60
+	l.offset_right = -60
+	l.offset_top = 14
+	l.z_index = 200
+	l.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	ui_root.add_child(l)
+	var tw := l.create_tween()
+	tw.tween_interval(2.8)
+	tw.tween_property(l, "modulate:a", 0.0, 0.5)
+	tw.tween_callback(l.queue_free)
+
+
+func _test_build_note(box: VBoxContainer) -> void:
+	if not Arcade.test_build:
+		return
+	var n := _label("Test build: purchases go through without spending any Fizz.", 18, Color(0.6, 0.9, 0.68), 4)
+	n.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	n.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	box.add_child(n)
+
+
+# ---- Second Wind: the base has fallen; one continue per match
+func _on_defeat() -> void:
+	if not Arcade.on or second_wind_used or demo or test_mode:
+		_show_overlay(false)
+		return
+	_cancel_placing()
+	_sfx("life_lost", -2.0, 0.0)
+	var dlg := _modal(ui_root, 0.72)
+	var box: VBoxContainer = dlg.get_meta("box")
+	box.set_meta("want_w", 1000.0)
+	box.add_theme_constant_override("separation", 18)
+	_results_title(box, "YOUR BASE HAS FALLEN", Color(1, 0.45, 0.4), 58)
+	var back := sim.second_wind_wave()
+	var after := "you send wave %d again" % back
+	if back > sim.wave:
+		after = "the win is yours" if back > sim.total_waves and not sim.endless else "wave %d is next" % back
+	var what := _label("SECOND WIND puts it back on its feet with %d lives and wipes out every robot on the map. Your towers and gold stay, and %s." % [mini(Arcade.SECOND_WIND_LIVES, sim.start_lives), after], 26, C_TEXT, 6)
+	what.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	what.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	box.add_child(what)
+	var btns := HBoxContainer.new()
+	btns.alignment = BoxContainer.ALIGNMENT_CENTER
+	btns.add_theme_constant_override("separation", 24)
+	box.add_child(btns)
+	var give_up := func():
+		if is_instance_valid(dlg):
+			modals.erase(dlg)
+			dlg.queue_free()
+		_show_overlay(false)
+	var go := _fizz_button("SECOND WIND", Arcade.SECOND_WIND_FIZZ, Color(0.2, 0.58, 0.18), 32)
+	go.custom_minimum_size = Vector2(520, 100)
+	go.pressed.connect(func():
+		_fizz_buy(Arcade.SECOND_WIND_FIZZ, "Second Wind", "", func():
+			second_wind_used = true
+			if is_instance_valid(dlg):
+				modals.erase(dlg)
+				dlg.queue_free()
+			sim.second_wind(Arcade.SECOND_WIND_LIVES)))
+	btns.add_child(go)
+	var no := _button("GIVE UP", Color(0.24, 0.3, 0.44), 30)
+	no.custom_minimum_size = Vector2(260, 100)
+	no.pressed.connect(func():
+		if fizz_busy:
+			return
+		_sfx("click")
+		give_up.call())
+	btns.add_child(no)
+	_close_with(dlg, no)
+	var fine := _label("Once per match. A win after a Second Wind earns up to 2 stars.", 20, Color(0.78, 0.83, 0.9), 5)
+	fine.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	fine.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	box.add_child(fine)
+	_test_build_note(box)
+	dlg.get_parent().move_child(dlg, -1)
+
+
+## The simulation has cleared the map: take every robot and shot off the screen with it.
+func _second_wind_fx(ev: Dictionary) -> void:
+	for id in enemy_nodes:
+		if is_instance_valid(enemy_nodes[id]):
+			var n: Node3D = enemy_nodes[id]
+			_ring_fx(n.position + Vector3(0, 0.3, 0), 1.6, Color(0.45, 0.9, 1.0), 0.5)
+			n.queue_free()
+	enemy_nodes.clear()
+	for pid in proj_nodes:
+		if is_instance_valid(proj_nodes[pid]):
+			(proj_nodes[pid] as Node).queue_free()
+	proj_nodes.clear()
+	_doomed.clear()
+	_atk_pending.clear()
+	accum = 0.0
+	auto_t = -1.0
+	shake = maxf(shake, 0.6)
+	_sfx("level_up")
+	_banner("SECOND WIND!", C_GOLD)
+	if sim.state != "won":
+		_toast("%d lives. Send wave %d when you're ready." % [int(ev.lives), int(ev.wave)], C_GOLD)
+		toast_t = 3.5
+
+
+# ---- Heros for Fizz (the hero's age has to be reached, same as for Time Shards)
+func _hero_fizz_button(hd: Dictionary, picker_box: VBoxContainer, size: Vector2, font: int) -> Button:
+	var hid := str(hd.id)
+	var price := Arcade.hero_fizz(hd)
+	var b := _fizz_button("OR", price, Color(0.16, 0.42, 0.24), font)
+	b.custom_minimum_size = size
+	b.tooltip_text = "Buy %s for %s Fizz" % [_short_name(str(hd.name)), _commas(price)]
+	b.pressed.connect(func():
+		_fizz_buy(price, str(hd.name), Arcade.hero_id(hid), func():
+			Arcade.grant(Arcade.hero_id(hid))
+			_sfx("level_up")
+			Progress.set_hero(hid)
+			_notice("%s joins you!" % str(hd.name), C_GOLD)
+			for m in modals:
+				if is_instance_valid(m) and m.has_meta("hero_detail"):
+					m.queue_free()
+			_refresh_hero_pickers(picker_box)))
+	return b
+
+
+# ---- Age Kit: one age's Scrap for its first two tower unlocks, once per age
+func _age_kit_row(era: String, dlg: Control) -> Control:
+	var card := PanelContainer.new()
+	card.add_theme_stylebox_override("panel", _card_sb("card", 14))
+	var h := HBoxContainer.new()
+	h.add_theme_constant_override("separation", 18)
+	card.add_child(h)
+	h.add_child(_icon(_scrap_tex(era), 64))
+	var v := VBoxContainer.new()
+	v.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	v.add_theme_constant_override("separation", 0)
+	h.add_child(v)
+	v.add_child(_label("%s KIT   +%d SCRAP" % [era.to_upper(), Arcade.kit_scrap()], 26, C_GOLD, 6))
+	var d := _label("Enough %s Scrap for this age's first two tower unlocks. One per age, and it comes back every new timeline." % era, 18, Color(0.78, 0.83, 0.9), 4)
+	d.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	v.add_child(d)
+	var b := _fizz_button("GET", Arcade.KIT_FIZZ, Color(0.2, 0.58, 0.18), 26)
+	b.custom_minimum_size = Vector2(300, 72)
+	b.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	b.pressed.connect(func():
+		_fizz_buy(Arcade.KIT_FIZZ, "%s Kit" % era, Arcade.kit_id(era), func():
+			Arcade.grant(Arcade.kit_id(era))
+			_sfx("coin", -2.0, 0.0)
+			_notice("+%d %s Scrap" % [Arcade.kit_scrap(), era], Color(0.8, 0.88, 1.0))
+			if is_instance_valid(dlg):
+				_open_workshop(era, dlg)))
+	h.add_child(b)
+	return card
+
+
+# ---- the shop: Time Shards and the Supporter Pack (the + beside Time Shards on Home)
+var shop_panel: Control
+
+func _open_shop() -> void:
+	if shop_panel != null and is_instance_valid(shop_panel):
+		modals.erase(shop_panel)
+		shop_panel.queue_free()
+	shop_panel = _modal(ui_root, 0.6)
+	var dlg := shop_panel
+	var box: VBoxContainer = dlg.get_meta("box")
+	box.set_meta("want_w", 1250.0)
+	box.add_theme_constant_override("separation", 14)
+	var head := HBoxContainer.new()
+	head.add_theme_constant_override("separation", 24)
+	box.add_child(head)
+	var ttl := HBoxContainer.new()
+	ttl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	ttl.add_child(_plaque("SHOP", _fs(46)))
+	head.add_child(ttl)
+	var have := HBoxContainer.new()
+	have.alignment = BoxContainer.ALIGNMENT_END
+	have.add_child(_icon(ICON_SHARD, 60))
+	have.add_child(_label(_commas(Progress.shards()), 40, Color(0.9, 0.82, 1.0), 9))
+	head.add_child(have)
+	var done := _button("DONE", Color(0.2, 0.58, 0.18), 30)
+	done.custom_minimum_size = Vector2(200, 70)
+	done.pressed.connect(func():
+		_sfx("click")
+		modals.erase(dlg)
+		dlg.queue_free()
+		_refresh_menus())
+	head.add_child(done)
+	_close_with(dlg, done)
+	var intro := _label("Time Shards buy heros. You earn them from every map and every hero level-up; these are for when you'd rather not wait.", 22, Color(0.78, 0.83, 0.9), 5)
+	intro.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	intro.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	box.add_child(intro)
+	var row := HBoxContainer.new()
+	row.alignment = BoxContainer.ALIGNMENT_CENTER
+	row.add_theme_constant_override("separation", 18)
+	box.add_child(row)
+	for pk in Arcade.SHARD_PACKS:
+		var card := PanelContainer.new()
+		card.add_theme_stylebox_override("panel", _card_sb("card", 16))
+		card.custom_minimum_size = Vector2(370, 0)
+		var v := VBoxContainer.new()
+		v.alignment = BoxContainer.ALIGNMENT_CENTER
+		v.add_theme_constant_override("separation", 6)
+		card.add_child(v)
+		var ic := _icon(ICON_SHARD, 86 + 22 * Arcade.SHARD_PACKS.find(pk))
+		ic.size_flags_horizontal = Control.SIZE_SHRINK_CENTER
+		ic.custom_minimum_size.y = 132
+		v.add_child(ic)
+		var amt := _label(_commas(int(pk.shards)), 46, Color(0.9, 0.82, 1.0), 9)
+		amt.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+		v.add_child(amt)
+		var nm := _label(str(pk.name).to_upper(), 18, Color(0.78, 0.83, 0.9), 4)
+		nm.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+		v.add_child(nm)
+		var b := _fizz_button("", int(pk.fizz), Color(0.2, 0.58, 0.18), 30)
+		b.custom_minimum_size = Vector2(0, 78)
+		b.pressed.connect(func():
+			_fizz_buy(int(pk.fizz), str(pk.name), "", func():
+				Progress.add_shards(int(pk.shards))
+				_sfx("level_up")
+				_notice("+%s Time Shards" % _commas(int(pk.shards)), Color(0.9, 0.82, 1.0))
+				if is_instance_valid(dlg):
+					_open_shop()))
+		v.add_child(b)
+		row.add_child(card)
+	# the Supporter Pack
+	var sup := PanelContainer.new()
+	sup.add_theme_stylebox_override("panel", _card_sb("card", 18))
+	var sh := HBoxContainer.new()
+	sh.add_theme_constant_override("separation", 20)
+	sup.add_child(sh)
+	sh.add_child(_icon(ICON_STAR, 92))
+	var sv := VBoxContainer.new()
+	sv.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	sv.add_theme_constant_override("separation", 2)
+	sh.add_child(sv)
+	sv.add_child(_label("SUPPORTER PACK", 32, C_COIN, 7))
+	var mara: Dictionary = defs.heroes.heroes.get(Arcade.SUPPORTER_HERO, {})
+	var mara_line := str(mara.get("name", "Mara Stonecaller"))
+	if Progress.hero_owned(Arcade.SUPPORTER_HERO) and not Arcade.supporter():
+		mara_line = "%d Time Shards (you already have %s)" % [Progress.hero_cost(mara, defs.heroes.heroes), _short_name(str(mara.get("name", "Mara")))]
+	var sd := _label("%s, +%s Time Shards and the Supporter star on your Home screen. Sold once, yours for good." % [mara_line, _commas(Arcade.SUPPORTER_SHARDS)], 20, Color(0.82, 0.86, 0.92), 5)
+	sd.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	sv.add_child(sd)
+	if Arcade.supporter():
+		var got := _label("THANK YOU!", 30, C_GOLD, 7)
+		got.custom_minimum_size = Vector2(300, 0)
+		got.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+		got.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+		sh.add_child(got)
+	else:
+		var sb := _fizz_button("GET", Arcade.SUPPORTER_FIZZ, Color(0.72, 0.5, 0.1), 28)
+		sb.custom_minimum_size = Vector2(340, 84)
+		sb.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+		sb.pressed.connect(func():
+			_fizz_buy(Arcade.SUPPORTER_FIZZ, "Supporter Pack", "supporter", func():
+				Arcade.grant("supporter")
+				_sfx("victory")
+				_notice("Thank you for backing Age of Tower Defense!", C_COIN)
+				if is_instance_valid(dlg):
+					_open_shop()))
+		sh.add_child(sb)
+	box.add_child(sup)
+	_test_build_note(box)
+	dlg.get_parent().move_child(dlg, -1)
+
+
+func _supporter_mark() -> Control:
+	var h := HBoxContainer.new()
+	h.alignment = BoxContainer.ALIGNMENT_END
+	h.add_theme_constant_override("separation", 6)
+	h.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	var ic := _icon(ICON_STAR, 30)
+	ic.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	h.add_child(ic)
+	h.add_child(_label("SUPPORTER", 19, C_COIN, 6))
+	return h
+
+
+# ---- test run:  --fake-arcade --test-fizz            Home: the shop, the Supporter Pack, an Age Kit, a hero
+#                 --fake-arcade --test-fizz --map=<id> a match: defeat, Second Wind, defeat again
+#                 (--fake-arcade=insufficient: every purchase is refused and nothing may change)
+func _fizz_press(root: Node, nth := 0) -> bool:
+	var found := []
+	for c in root.find_children("*", "PanelContainer", true, false):
+		var b := (c as Node).get_parent().get_parent().get_parent() as Button      # pill < row < centre < button
+		if b != null and not b in found:
+			found.append(b)
+	if nth >= found.size():
+		return false
+	(found[nth] as Button).pressed.emit()
+	for i in 60:
+		await get_tree().process_frame
+		if not fizz_busy and i > 2:
+			break
+	for i in 12:
+		await get_tree().process_frame
+	return true
+
+
+func _test_fizz() -> void:
+	var refuse := not "--fake-arcade" in OS.get_cmdline_user_args()
+	var bad := 0
+	var check := func(name: String, ok: bool):
+		print("FIZZ %s %s" % ["ok  " if ok else "FAIL", name])
+		return 0 if ok else 1
+	if Progress.current_map != "":
+		await get_tree().process_frame
+		Progress.mark_seen(Progress.current_map, [], false)
+		_start_game()
+		_demo_build(4000)
+		for round in 2:
+			sim.start_wave()
+			for i in int(8.0 / TICK):
+				sim.step()
+			_handle_events()
+			var robots := sim.enemies.size()
+			var w := sim.wave
+			var gold := sim.gold
+			sim.lives = 1
+			for e in sim.enemies:
+				e.dist = float(sim.paths[e.pi].length) - 0.01
+			for i in 4:
+				sim.step()
+				if sim.state == "lost":
+					break
+			_handle_events()
+			for i in 20:
+				await get_tree().process_frame
+			if round == 0:
+				bad += check.call("defeat with %d robots on the map opens the offer, not the results" % robots, sim.state == "lost" and not overlay.visible and modals.size() > 0)
+				await _shot("fizz_second_wind.png")
+				await _fizz_press(modals.back())
+				for i in 10:
+					await get_tree().process_frame
+				if refuse:
+					bad += check.call("refused: still lost, offer still open", sim.state == "lost" and not second_wind_used and not overlay.visible)
+					(modals.back().get_meta("on_close") as Callable).call()
+					for i in 20:
+						await get_tree().process_frame
+					bad += check.call("GIVE UP shows the results", overlay.visible)
+					break
+				bad += check.call("back up: state=%s lives=%d wave=%d (was %d) robots=%d nodes=%d shots=%d gold kept=%s" % [sim.state, sim.lives, sim.wave, w, sim.enemies.size(), enemy_nodes.size(), proj_nodes.size(), str(sim.gold == gold)],
+					sim.state == "ready" and sim.lives == 50 and sim.wave == w - 1 and sim.enemies.is_empty() and enemy_nodes.is_empty() and proj_nodes.is_empty() and sim.gold == gold and sim.can_start_wave())
+				await _shot("fizz_second_wind_after.png")
+			else:
+				bad += check.call("second defeat goes straight to the results", overlay.visible and second_wind_used)
+				await _shot("fizz_second_defeat.png")
+		print("FIZZ DONE bad=%d" % bad)
+		get_tree().quit(bad)
+		return
+	await get_tree().create_timer(6.0).timeout
+	await _shot("fizz_home.png")
+	var s0 := Progress.shards()
+	_open_shop()
+	for i in 14:
+		await get_tree().process_frame
+	await _shot("fizz_shop.png")
+	await _fizz_press(shop_panel, 0)
+	bad += check.call("pouch: Time Shards %d -> %d" % [s0, Progress.shards()], Progress.shards() == s0 + (0 if refuse else 100))
+	s0 = Progress.shards()
+	await _fizz_press(shop_panel, 2)
+	bad += check.call("vault: Time Shards %d -> %d" % [s0, Progress.shards()], Progress.shards() == s0 + (0 if refuse else 2500))
+	s0 = Progress.shards()
+	var had_mara := Progress.hero_owned("mara")
+	await _fizz_press(shop_panel, 3)
+	bad += check.call("supporter=%s mara=%s Time Shards %d -> %d" % [str(Arcade.supporter()), str(Progress.hero_owned("mara")), s0, Progress.shards()],
+		(refuse and not Arcade.supporter() and Progress.shards() == s0) or (not refuse and Arcade.supporter() and Progress.hero_owned("mara") and Progress.shards() == s0 + 1000 + (300 if had_mara else 0)))
+	await _shot("fizz_shop_after.png")
+	if not refuse:
+		s0 = Progress.shards()
+		Arcade.grant("supporter")
+		bad += check.call("a second grant of the same item gives nothing", Progress.shards() == s0)
+	(shop_panel.get_meta("on_close") as Callable).call()
+	for i in 14:
+		await get_tree().process_frame
+	await _shot("fizz_home_after.png")
+	# an Age Kit
+	_open_workshop("")
+	for i in 14:
+		await get_tree().process_frame
+	var wdlg: Control = modals.back()
+	var era := str(Progress.data.get("tab", ""))
+	if era == "":
+		era = str(_map_entry(_menu_map()).get("era", "Stone Age"))
+	var sc0 := Progress.scrap(era)
+	await _shot("fizz_kit.png")
+	await _fizz_press(wdlg, 0)
+	bad += check.call("%s kit: Scrap %d -> %d owned=%s" % [era, sc0, Progress.scrap(era), str(Arcade.kit_owned(era))],
+		Progress.scrap(era) == sc0 + (0 if refuse else Arcade.kit_scrap()) and Arcade.kit_owned(era) != refuse)
+	for i in 14:
+		await get_tree().process_frame
+	await _shot("fizz_kit_after.png")
+	bad += check.call("the kit is offered once", refuse or not await _fizz_press(modals.back(), 0))
+	(modals.back().get_meta("on_close") as Callable).call()
+	for i in 14:
+		await get_tree().process_frame
+	# a hero (the first one on sale that isn't owned)
+	var target := ""
+	for hid in defs.heroes.heroes:
+		if not Progress.hero_owned(hid) and Progress.hero_available(defs.heroes.heroes[hid]):
+			target = hid
+			break
+	if target != "":
+		_open_heroes()
+		for i in 14:
+			await get_tree().process_frame
+		var pk: VBoxContainer = null
+		for c in heroes_panel.find_children("*", "VBoxContainer", true, false):
+			if c.has_meta("hero_picker"):
+				pk = c
+		_hero_detail(target, pk if pk != null else heroes_panel.get_meta("box"))
+		for i in 14:
+			await get_tree().process_frame
+		await _shot("fizz_hero.png")
+		s0 = Progress.shards()
+		await _fizz_press(modals.back(), 0)
+		bad += check.call("%s for %d Fizz: owned=%s playing=%s Time Shards untouched=%s" % [target, Arcade.hero_fizz(defs.heroes.heroes[target]), str(Progress.hero_owned(target)), Progress.hero(), str(Progress.shards() == s0)],
+			Progress.hero_owned(target) != refuse and Progress.shards() == s0 and (refuse or Progress.hero() == target))
+		for i in 14:
+			await get_tree().process_frame
+		await _shot("fizz_hero_after.png")
+	else:
+		print("FIZZ skip hero: none on sale")
+	print("FIZZ DONE bad=%d rev=%d applied=%s" % [bad, int(Progress.data.get("rev", 0)), str(Arcade.applied())])
+	get_tree().quit(bad)

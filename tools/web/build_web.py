@@ -4,6 +4,7 @@
     python3 tools/web/build_web.py                                   # Web PC -> build/web-pc
     python3 tools/web/build_web.py --preset "Web Mobile" --out build/web-mobile
     python3 tools/web/build_web.py --only tower_rock_slinger,map_glacier_pass     # re-export just these packs
+    python3 tools/web/build_web.py --core-only                       # scripts, data or UI changed: just the core
     python3 tools/web/build_web.py --check                           # check and report an existing build
 
 What it does (pack_plan.py decides what goes where):
@@ -154,6 +155,8 @@ def export_all(args, plan):
         if unknown:
             raise SystemExit("no such pack: %s" % ", ".join(sorted(unknown)))
         packs = [p for p in packs if p["id"] in want]
+    if args.core_only:
+        packs = []
     original = open(PRESETS, encoding="utf-8").read()
     _, head, _ = preset_block(original, args.preset)
     excl = re.search(r'^exclude_filter="(.*)"$', head, re.M).group(1)
@@ -283,6 +286,9 @@ def main():
     ap.add_argument("--godot", default=os.environ.get("GODOT", "godot"))
     ap.add_argument("--only", default="", help="comma-separated pack ids: re-export just these")
     ap.add_argument("--skip-core", action="store_true")
+    ap.add_argument("--core-only", action="store_true",
+                    help="re-export the core and leave every pack as it is (a change to scripts, data or UI only: "
+                         "packs carry art, and the game never takes scripts from them)")
     ap.add_argument("--check", action="store_true", help="don't export: check and report the build that's there")
     args = ap.parse_args()
     plan = make_plan(ROOT)
