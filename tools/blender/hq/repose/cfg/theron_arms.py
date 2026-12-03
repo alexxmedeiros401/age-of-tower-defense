@@ -1,43 +1,90 @@
-# Theron (Classical hero): the sun-staff was held with its sun beside/in front of his face in Combat and Attack (the sun
-# at head height 3 cm off his cheek, over his face from the front), raised from a fist in front of his face (Ability's
-# vision, Cheer), and levelled from a fist in front of his chin (Ability's flare). The staff fist is moved out to his
-# right along the same paths (the shipped wrist path shifted out 18-26 cm, the raises out beside his head); the staff
-# keeps its shipped orientation per frame. Idle and the left arm: clean, kept.
+# Theron (Classical hero): sun-staff (R) and gesture arm (L) re-authored with smooth non-collapsed arm arcs,
+# forearm twist sharing (tw_max=80), and clamped wrist swing (wrist_max=48) preserving exact sun-staff aims
+# (vertical in Idle/Combat/VISION/Cheer, levelled forward on FLARE, clean strike on Attack) while eliminating
+# 90-135 deg wrist bends, 150-154 deg wrist twists, and Attack.L's 112 deg left-hand flip.
+import math
 from mathutils import Vector as V
-HERO = 'theron'
 
-def ramp(f, pts):
-    for (a, wa), (b, wb) in zip(pts, pts[1:]):
-        if a <= f <= b:
-            t = (f - a) / float(b - a); t = t * t * (3 - 2 * t); return wa + (wb - wa) * t
-    return pts[-1][1] if f > pts[-1][0] else pts[0][1]
-POLE = V((-0.95, 0.15, 1.15)); HIGH_POLE = V((-1.00, 0.15, 1.65))
-def shift(keys, dx=-0.20, dy=0.03, pole=POLE):
-    return [(f, V(w) + V((dx, dy, 0)), pole) for f, w in keys]
-STANCE = (-0.35, -0.19, 1.07)
+HERO = 'theron'
+TW_MAX = 80
+PSI_MAX = 30
+PSI_RATE = 6
+
+# Shoulders: R (-0.310, 0.060, 1.390), L (+0.310, 0.060, 1.390), Lu=0.323, Lf=0.284 (tot=0.608)
+STANCE_R = V((-0.55, -0.16, 1.07))
+STANCE_POLE_R = V((-0.95, 0.15, 1.15))
+IDLE_R = V((-0.56, 0.09, 1.05))
+IDLE_POLE_R = V((-0.95, 0.25, 1.15))
+HIGH_R = V((-0.56, -0.04, 1.88))
+HIGH_POLE_R = V((-1.00, 0.15, 1.65))
+FLARE_R = V((-0.34, -0.46, 1.44))
+FLARE_POLE_R = V((-0.90, 0.15, 1.52))
+
+COMBAT_L = V((0.50, -0.20, 1.36))
+COMBAT_POLE_L = V((0.88, 0.14, 1.24))
+
+
+def combat_r(f, n=40):
+    return STANCE_R + V((0, 0, 0.008 * math.sin(2 * math.pi * f / n))), STANCE_POLE_R
+
+
+def idle_r(f, n=120):
+    return IDLE_R + V((0, 0.01 * math.sin(2 * math.pi * f / n), 0)), IDLE_POLE_R
+
+
 CLIPS = {
-    'Combat': {'R': shift([(0, STANCE), (40, STANCE)]), 'hand_R': 'world', 'loop': True},
-    'Attack': {   # lift 0-6, HIT 9 (the staff foot struck down before him), hold, settle
-        'R': shift([(0, STANCE), (3, (-0.37, -0.15, 1.15)), (6, (-0.39, -0.12, 1.24)), (9, (-0.36, -0.34, 1.22)),
-                    (12, (-0.35, -0.35, 1.18)), (18, (-0.35, -0.35, 1.15)), (24, (-0.34, -0.28, 1.12)), (32, STANCE)], dx=-0.24),
-        'hand_R': 'world',
-        # the strike leans him over the staff: its sun tilted out to his right (25 deg) so it stays off his face
-        'world_rot': lambda f: ((0, 1, 0), -25 * ramp(f, [(0, 0), (6, 0), (9, 1), (21, 1), (30, 0)])),
+    'Combat': {
+        'R': combat_r,
+        'hand_R': 'world', 'tw_max': 80, 'wrist_max': 48, 'hand_smooth': 1.5,
+        'loop': True,
     },
-    'Ability': {   # Prophecy: staff raised high beside his head (VISION 20), levelled at the robots (FLARE 34), settle
-        'R': shift([(0, STANCE), (3, (-0.34, -0.18, 1.14)), (6, (-0.36, -0.14, 1.33))]) +
-             [(9, V((-0.46, -0.10, 1.58)), HIGH_POLE), (12, V((-0.52, -0.08, 1.80)), HIGH_POLE), (15, V((-0.55, -0.08, 1.90)), HIGH_POLE),
-              (27, V((-0.55, -0.08, 1.90)), HIGH_POLE), (30, V((-0.50, -0.12, 1.82)), HIGH_POLE),
-              (33, V((-0.33, -0.40, 1.46)), POLE), (36, V((-0.30, -0.46, 1.39)), POLE), (42, V((-0.30, -0.46, 1.38)), POLE),
-              (45, V((-0.31, -0.46, 1.33)), POLE), (48, V((-0.30, -0.41, 1.29)), POLE)] +
-             shift([(51, (-0.28, -0.25, 1.24)), (54, (-0.33, -0.22, 1.13)), (58, STANCE)]),
-        'hand_R': 'world', 'hand_smooth': 1.0,
+    'Attack': {   # lift 0-6, HIT 9, hold, settle; smooth straight-wrist left-hand pulse gesture
+        'R': [(0, STANCE_R, STANCE_POLE_R),
+              (3, V((-0.58, -0.12, 1.15)), STANCE_POLE_R),
+              (6, V((-0.60, -0.09, 1.24)), STANCE_POLE_R),
+              (9, V((-0.58, -0.31, 1.22)), STANCE_POLE_R),
+              (12, V((-0.58, -0.32, 1.18)), STANCE_POLE_R),
+              (18, V((-0.58, -0.32, 1.15)), STANCE_POLE_R),
+              (24, V((-0.56, -0.25, 1.12)), STANCE_POLE_R),
+              (32, STANCE_R, STANCE_POLE_R)],
+        'hand_R': 'world', 'tw_max_R': 80, 'wrist_max_R': 48, 'hand_smooth_R': 1.5,
+        'L': [(0, COMBAT_L, COMBAT_POLE_L),
+              (6, V((0.40, -0.16, 1.18)), V((0.84, 0.18, 1.12))),
+              (12, V((0.46, -0.32, 1.44)), V((0.88, 0.04, 1.32))),
+              (18, V((0.48, -0.36, 1.48)), V((0.88, 0.02, 1.34))),
+              (26, V((0.49, -0.26, 1.40)), COMBAT_POLE_L),
+              (32, COMBAT_L, COMBAT_POLE_L)],
+        'hand_L': 'straight',
     },
-    'Cheer': {   # two thumps of the staff, then lifted high beside his head
-        'R': shift([(0, STANCE), (3, (-0.35, -0.19, 1.14)), (6, (-0.35, -0.19, 1.12)), (9, STANCE), (15, STANCE), (18, (-0.34, -0.16, 1.20))]) +
-             [(21, V((-0.48, -0.06, 1.60)), HIGH_POLE), (24, V((-0.56, -0.02, 1.88)), HIGH_POLE), (33, V((-0.56, -0.02, 1.88)), HIGH_POLE),
-              (36, V((-0.50, -0.06, 1.66)), HIGH_POLE)] + shift([(39, (-0.34, -0.18, 1.13)), (40, STANCE)]),
-        'hand_R': 'world', 'hand_smooth': 1.0,
+    'Ability': {   # Prophecy: staff raised high beside head (VISION 20), levelled forward (FLARE 34), settle
+        'R': [(0, STANCE_R, STANCE_POLE_R),
+              (6, V((-0.56, -0.11, 1.33)), STANCE_POLE_R),
+              (10, V((-0.52, -0.09, 1.62)), HIGH_POLE_R),
+              (15, HIGH_R, HIGH_POLE_R),
+              (27, HIGH_R, HIGH_POLE_R),
+              (30, V((-0.50, -0.14, 1.80)), HIGH_POLE_R),
+              (34, FLARE_R, FLARE_POLE_R),
+              (44, FLARE_R + V((0, 0.01, -0.03)), FLARE_POLE_R),
+              (50, V((-0.44, -0.26, 1.24)), STANCE_POLE_R),
+              (58, STANCE_R, STANCE_POLE_R)],
+        'hand_R': 'world', 'tw_max': 80, 'wrist_max': 48, 'hand_smooth': 2.0,
     },
-    'Idle': {'R': shift([(0, (-0.42, 0.09, 1.05)), (120, (-0.42, 0.09, 1.05))], dx=-0.14, dy=0.0), 'hand_R': 'world', 'loop': True},
+    'Cheer': {   # two thumps of the staff, then lifted high beside his head (widened f=20 so d >= 0.34 m)
+        'R': [(0, STANCE_R, STANCE_POLE_R),
+              (4, STANCE_R + V((0, 0, 0.08)), STANCE_POLE_R),
+              (8, STANCE_R, STANCE_POLE_R),
+              (14, STANCE_R, STANCE_POLE_R),
+              (18, V((-0.56, -0.12, 1.32)), STANCE_POLE_R),
+              (21, V((-0.56, -0.08, 1.62)), HIGH_POLE_R),
+              (25, HIGH_R, HIGH_POLE_R),
+              (33, HIGH_R, HIGH_POLE_R),
+              (36, V((-0.56, -0.08, 1.62)), HIGH_POLE_R),
+              (40, STANCE_R, STANCE_POLE_R)],
+        'hand_R': 'world', 'tw_max': 80, 'wrist_max': 48, 'hand_smooth': 2.0,
+    },
+    'Idle': {
+        'R': idle_r,
+        'hand_R': 'world', 'tw_max': 80, 'wrist_max': 48, 'hand_smooth': 1.5,
+        'loop': True,
+    },
 }
