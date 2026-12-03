@@ -17103,7 +17103,7 @@ func _second_wind_fx(ev: Dictionary) -> void:
 # ---- Heros for Fizz (the hero's age has to be reached, same as for Time Shards)
 func _hero_fizz_button(hd: Dictionary, picker_box: VBoxContainer, size: Vector2, font: int) -> Button:
 	var hid := str(hd.id)
-	var price := Arcade.hero_fizz(hd)
+	var price := Arcade.hero_fizz(hd, defs.heroes.heroes)
 	var b := _fizz_button("OR", price, Color(0.16, 0.42, 0.24), font)
 	b.custom_minimum_size = size
 	b.tooltip_text = "Buy %s for %s Fizz" % [_short_name(str(hd.name)), _commas(price)]
@@ -17412,7 +17412,7 @@ func _test_fizz() -> void:
 		await _shot("fizz_hero.png")
 		s0 = Progress.shards()
 		await _fizz_press(modals.back(), 0)
-		bad += check.call("%s for %d Fizz: owned=%s playing=%s Time Shards untouched=%s" % [target, Arcade.hero_fizz(defs.heroes.heroes[target]), str(Progress.hero_owned(target)), Progress.hero(), str(Progress.shards() == s0)],
+		bad += check.call("%s for %d Fizz: owned=%s playing=%s Time Shards untouched=%s" % [target, Arcade.hero_fizz(defs.heroes.heroes[target], defs.heroes.heroes), str(Progress.hero_owned(target)), Progress.hero(), str(Progress.shards() == s0)],
 			Progress.hero_owned(target) != refuse and Progress.shards() == s0 and (refuse or Progress.hero() == target))
 		for i in 14:
 			await get_tree().process_frame

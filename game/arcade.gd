@@ -5,7 +5,7 @@
 ## What is sold (prices in Fizz; 1,000 Fizz is about $1):
 ##   Second Wind      150    once per match: the base stands again and the lost wave starts over      (one-time)
 ##   Age Kit          300    once per age: that age's Scrap for its first two tower unlocks           (kit_<age>)
-##   A hero           400+   100 more each age, to 1,200: the hero, for good                          (hero_<id>)
+##   A hero           220 to 1,030: three quarters of its Time Shard price. The hero, for good        (hero_<id>)
 ##   Time Shards      100 / 450 / 2,000 for 100 / 500 / 2,500                                         (one-time)
 ##   Supporter Pack   1,500  once: Mara Stonecaller, 1,000 Time Shards and the Supporter mark         (supporter)
 ## Permanent items carry an id; the arcade remembers them, so they come back on a new device (see restore).
@@ -26,9 +26,9 @@ const SHARD_PACKS := [
 	{"fizz": 450, "shards": 500, "name": "Sack of Time Shards"},
 	{"fizz": 2000, "shards": 2500, "name": "Vault of Time Shards"},
 ]
-const HERO_FIZZ_BASE := 400
-const HERO_FIZZ_PER_AGE := 100
-const HERO_FIZZ_MAX := 1200
+# A hero's Fizz price is this share of its Time Shard price, rounded down to a ten. It has to stay under the cheapest
+# Fizz per Time Shard in SHARD_PACKS (the Vault: 0.8), so buying a hero directly always beats buying the shards for it.
+const HERO_FIZZ_PER_SHARD := 0.75
 
 signal _done(token: int, result: Dictionary)
 
@@ -171,8 +171,8 @@ func hero_id(hid: String) -> String:
 	return "hero_" + hid
 
 
-func hero_fizz(hero_def: Dictionary) -> int:
-	return mini(HERO_FIZZ_MAX, HERO_FIZZ_BASE + HERO_FIZZ_PER_AGE * maxi(0, _eras().find(str(hero_def.get("era", "")))))
+func hero_fizz(hero_def: Dictionary, heroes: Dictionary) -> int:
+	return maxi(10, int(floor(Progress.hero_cost(hero_def, heroes) * HERO_FIZZ_PER_SHARD / 10.0)) * 10)
 
 
 func supporter() -> bool:

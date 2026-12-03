@@ -46,11 +46,13 @@ drawn, so there is no gap between the two (8 seconds after the engine starts the
 | --- | --- | --- | --- | --- |
 | Second Wind | 150 | once per match | none (one-time) | when the base falls: 50 lives, the map cleared, the lost wave again |
 | Age Kit | 300 | once per age | `kit_<age>` | TOWERS screen: 420 Scrap, that age's first two tower unlocks |
-| A hero | 400 + 100 per age, to 1,200 | once each | `hero_<id>` | the hero's card, beside the Time Shard price (age reached) |
+| A hero | 220 to 1,030: 75% of its Time Shard price | once each | `hero_<id>` | the hero's card, beside the Time Shard price (age reached) |
 | Time Shards | 100 / 450 / 2,000 for 100 / 500 / 2,500 | any number | none (one-time) | SHOP: the + beside Time Shards on Home |
 | Supporter Pack | 1,500 | once | `supporter` | SHOP: Mara Stonecaller, 1,000 Time Shards, the Supporter star |
 
-Prices and amounts are the constants at the top of `game/arcade.gd`. Nothing sold changes damage, lives or score
+Prices and amounts are the constants at the top of `game/arcade.gd`. A hero's Fizz price follows its Time Shard
+price at a rate kept under the cheapest shard pack's, so buying the hero directly always costs less than buying
+the shards for it; the packs are for topping up shards you've earned. Nothing sold changes damage, lives or score
 (the arcade forbids score boosts), nothing is random, and a win after a Second Wind earns at most 2 stars.
 
 - Items with an id are permanent: the arcade remembers them. At start the game asks the arcade what the player owns
