@@ -1,54 +1,102 @@
-# Mara (Stone hero): the staff was held in front of her face in every clip (the orb over her eyes in Combat, Attack,
-# Idle and the Ability's slam). The right arm now holds it out at her right side, upright and leaning a little out,
-# raised high beside (not over) her head in Ability and Cheer; the left arm's raised poses are spread clear of her
-# antlers. Attack's left-hand fling keeps its old arm (it was clean).
+# Mara (Stone hero): staff held upright out at her right side with straight wrists + smooth forearm twist
+# (eliminates the 62-110 deg twist flips from aim mode in Ability/Cheer) and smooth straight-wrist left-arm
+# motions across Ability, Cheer, and Attack.
 import math
 from mathutils import Vector as V
+
 HERO = 'mara'
-AXIS_R = V((-0.015, -0.994, 0.105))       # staff, toward the orb (rest armature space, from the hand.R-carried verts)
-IDLE_R = V((-0.56, 0.02, 1.16)); IDLE_POLE_R = V((-0.80, 0.30, 1.20)); IDLE_DIR = V((-0.06, 0.04, 1.0))
-HOLD_R = V((-0.58, -0.10, 1.18)); HOLD_POLE_R = V((-0.80, 0.15, 1.15)); HOLD_DIR = V((-0.12, 0.03, 0.99))
-HIGH_R = V((-0.66, 0.00, 1.72)); HIGH_POLE_R = V((-0.95, 0.15, 1.55)); HIGH_DIR = V((-0.14, 0.06, 0.99))
-SLAM_R = V((-0.60, -0.16, 1.24)); SLAM_POLE_R = V((-0.85, 0.05, 1.25)); SLAM_DIR = V((-0.10, 0.22, 0.97))
+TW_MAX = 85
+PSI_MAX = 30
+PSI_RATE = 6
+
+IDLE_R = V((-0.46, -0.15, 1.18))
+IDLE_POLE_R = V((-0.80, 0.24, 1.10))
+HOLD_R = V((-0.46, -0.16, 1.18))
+HOLD_POLE_R = V((-0.80, 0.22, 1.10))
+HIGH_R = V((-0.56, -0.08, 1.68))
+HIGH_POLE_R = V((-0.92, 0.18, 1.46))
+SLAM_R = V((-0.46, -0.22, 1.14))
+SLAM_POLE_R = V((-0.80, 0.16, 1.10))
+
+COMBAT_L = V((0.48, -0.40, 1.14))
+COMBAT_POLE_L = V((0.84, -0.04, 1.16))
+
 
 def idle_r(f, n=120):
     a = 2 * math.pi * f / n
-    return IDLE_R + V((0, 0.025 * math.sin(a), 0.005 * math.sin(2 * a))), IDLE_POLE_R
+    return IDLE_R + V((0, 0.02 * math.sin(a), 0.005 * math.sin(2 * a))), IDLE_POLE_R
+
+
 def combat_r(f, n=40):
     a = 2 * math.pi * f / n
     return HOLD_R + V((0.01 * math.sin(a), 0, 0.012 * math.sin(a))), HOLD_POLE_R
-def combat_aim(f, n=40):
-    a = 2 * math.pi * f / n
-    return (HOLD_DIR + V((0, 0.03 * math.sin(a), 0))).normalized(), None
+
 
 CLIPS = {
-    'Idle': {'R': idle_r, 'hand_R': lambda f: (IDLE_DIR, None), 'loop': True},
-    'Combat': {'R': combat_r, 'hand_R': combat_aim, 'loop': True},
-    'Attack': {   # (the left hand's fling is the attack; the staff sways with the crouch and the throw)
-        'R': [(0, HOLD_R, HOLD_POLE_R), (6, V((-0.57, -0.13, 1.13)), HOLD_POLE_R), (12, V((-0.59, -0.08, 1.24)), HOLD_POLE_R),
-              (20, V((-0.58, -0.09, 1.21)), HOLD_POLE_R), (30, HOLD_R, HOLD_POLE_R)],
-        'hand_R': [(0, HOLD_DIR, None), (6, V((-0.10, 0.0, 0.99)), None), (12, V((-0.16, 0.06, 0.98)), None), (30, HOLD_DIR, None)],
+    'Idle': {
+        'R': idle_r,
+        'hand_R': 'straight',
+        'twist_R': lambda f: 42.0,
+        'loop': True,
     },
-    'Ability': {   # Earthquake: staff raised high at her side, then driven down in front of her (orb outside the face)
-        'R': [(0, IDLE_R, IDLE_POLE_R), (6, V((-0.52, -0.10, 1.42)), IDLE_POLE_R), (12, HIGH_R, HIGH_POLE_R),
-              (18, HIGH_R, HIGH_POLE_R), (24, SLAM_R, SLAM_POLE_R), (38, SLAM_R + V((0, 0.02, -0.02)), SLAM_POLE_R),
-              (48, V((-0.50, -0.10, 1.20)), IDLE_POLE_R), (54, IDLE_R, IDLE_POLE_R)],
-        'hand_R': [(0, IDLE_DIR, None), (12, HIGH_DIR, None), (18, HIGH_DIR, None), (24, SLAM_DIR, None), (38, SLAM_DIR, None),
-                   (54, IDLE_DIR, None)],
-        'L': [(0, V((0.41, -0.09, 0.90)), V((0.80, 0.30, 1.10))), (6, V((0.48, -0.10, 1.30)), V((0.85, 0.25, 1.20))),
-              (12, V((0.58, -0.12, 1.86)), V((0.90, 0.10, 1.60))), (18, V((0.58, -0.12, 1.88)), V((0.90, 0.10, 1.60))),
-              (24, V((0.38, -0.34, 0.94)), V((0.70, 0.00, 1.10))), (38, V((0.37, -0.31, 0.91)), V((0.70, 0.00, 1.10))),
-              (48, V((0.40, -0.18, 0.86)), V((0.80, 0.20, 1.10))), (54, V((0.41, -0.09, 0.90)), V((0.80, 0.30, 1.10)))],
+    'Combat': {
+        'R': combat_r,
+        'hand_R': 'straight',
+        'twist_R': lambda f: 38.0,
+        'loop': True,
+    },
+    'Attack': {   # left-hand spell fling (ATTACK_FRAME 10) while right hand steadies the upright staff
+        'R': [(0, HOLD_R, HOLD_POLE_R),
+              (6, V((-0.46, -0.18, 1.14)), HOLD_POLE_R),
+              (12, V((-0.47, -0.14, 1.24)), HOLD_POLE_R),
+              (20, V((-0.46, -0.15, 1.21)), HOLD_POLE_R),
+              (30, HOLD_R, HOLD_POLE_R)],
+        'hand_R': 'straight',
+        'twist_R': lambda f: 38.0,
+        'L': [(0, COMBAT_L, COMBAT_POLE_L),
+              (5, V((0.44, -0.32, 1.00)), V((0.82, 0.06, 1.08))),
+              (8, V((0.58, -0.36, 1.32)), V((0.90, -0.04, 1.24))),
+              (11, V((0.70, -0.30, 1.56)), V((0.96, -0.02, 1.40))),
+              (16, V((0.70, -0.30, 1.56)), V((0.96, -0.02, 1.40))),
+              (23, V((0.58, -0.36, 1.34)), V((0.88, -0.02, 1.24))),
+              (30, COMBAT_L, COMBAT_POLE_L)],
+        'hand_L': 'straight',
+    },
+    'Ability': {   # Earthquake: staff raised high at her right side, then slammed down
+        'R': [(0, IDLE_R, IDLE_POLE_R),
+              (6, V((-0.52, -0.12, 1.42)), V((-0.88, 0.20, 1.28))),
+              (12, HIGH_R, HIGH_POLE_R),
+              (18, HIGH_R, HIGH_POLE_R),
+              (24, SLAM_R, SLAM_POLE_R),
+              (38, SLAM_R + V((0, 0.02, -0.02)), SLAM_POLE_R),
+              (48, V((-0.46, -0.16, 1.18)), IDLE_POLE_R),
+              (54, IDLE_R, IDLE_POLE_R)],
+        'hand_R': 'straight',
+        'twist_R': [(0, 42.0), (6, 82.0), (12, 105.0), (18, 105.0), (24, 38.0), (38, 38.0), (54, 42.0)],
+        'L': [(0, V((0.41, -0.09, 0.90)), V((0.82, 0.28, 1.10))),
+              (6, V((0.52, -0.10, 1.32)), V((0.88, 0.20, 1.22))),
+              (12, V((0.58, -0.12, 1.82)), V((0.92, 0.10, 1.56))),
+              (18, V((0.58, -0.12, 1.84)), V((0.92, 0.10, 1.56))),
+              (24, V((0.40, -0.34, 0.96)), V((0.78, 0.04, 1.10))),
+              (38, V((0.39, -0.31, 0.93)), V((0.78, 0.04, 1.10))),
+              (48, V((0.41, -0.18, 0.89)), V((0.82, 0.20, 1.10))),
+              (54, V((0.41, -0.09, 0.90)), V((0.82, 0.28, 1.10)))],
+        'hand_L': 'straight',
     },
     'Cheer': {   # staff thrust up beside her head, left fist pumps out to the side
-        'R': [(0, IDLE_R, IDLE_POLE_R), (6, HIGH_R, HIGH_POLE_R), (33, HIGH_R, HIGH_POLE_R),
+        'R': [(0, IDLE_R, IDLE_POLE_R),
+              (6, HIGH_R, HIGH_POLE_R),
+              (33, HIGH_R, HIGH_POLE_R),
               (40, IDLE_R, IDLE_POLE_R)],
-        'hand_R': [(0, IDLE_DIR, None), (6, HIGH_DIR, None), (33, HIGH_DIR, None), (40, IDLE_DIR, None)],
-        'L': [(0, V((0.40, -0.12, 0.93)), V((0.80, 0.25, 1.10))), (6, V((0.58, -0.08, 1.90)), V((0.90, 0.10, 1.60))),
-              (9, V((0.60, -0.10, 1.72)), V((0.95, 0.10, 1.50))), (12, V((0.55, -0.13, 1.45)), V((0.90, 0.10, 1.30))),
-              (21, V((0.55, -0.13, 1.45)), V((0.90, 0.10, 1.30))), (24, V((0.58, -0.10, 1.85)), V((0.90, 0.10, 1.60))),
-              (27, V((0.58, -0.08, 1.92)), V((0.90, 0.10, 1.60))), (30, V((0.58, -0.10, 1.62)), V((0.95, 0.10, 1.45))),
-              (33, V((0.52, -0.12, 1.43)), V((0.90, 0.10, 1.30))), (36, V((0.45, -0.12, 1.19)), V((0.85, 0.20, 1.15))),
-              (40, V((0.40, -0.12, 0.93)), V((0.80, 0.25, 1.10)))],
+        'hand_R': 'straight',
+        'twist_R': [(0, 42.0), (6, 105.0), (33, 105.0), (40, 42.0)],
+        'L': [(0, V((0.40, -0.12, 0.93)), V((0.82, 0.25, 1.10))),
+              (6, V((0.58, -0.08, 1.84)), V((0.92, 0.10, 1.56))),
+              (12, V((0.56, -0.12, 1.48)), V((0.92, 0.12, 1.32))),
+              (21, V((0.56, -0.12, 1.48)), V((0.92, 0.12, 1.32))),
+              (27, V((0.58, -0.08, 1.86)), V((0.92, 0.10, 1.56))),
+              (33, V((0.54, -0.12, 1.44)), V((0.90, 0.12, 1.30))),
+              (40, V((0.40, -0.12, 0.93)), V((0.82, 0.25, 1.10)))],
+        'hand_L': 'straight',
     },
 }
