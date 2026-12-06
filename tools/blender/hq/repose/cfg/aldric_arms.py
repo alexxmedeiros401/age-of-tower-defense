@@ -1,41 +1,118 @@
-# Sir Aldric (Medieval hero): the longsword guard held the fist at his right cheek (Combat), the cut came down across
-# his face (Attack 3-9), and the raised sword (Ability's lance, Cheer) went up from a fist over his brow. The fist now
-# guards out beside his head, the cut starts there and comes down across his chest in front of him, and the raises go
-# up out at his right; the sword keeps its shipped orientation per frame. Shield arm and Idle: clean, kept.
+# Sir Aldric (Medieval hero): longsword (R) and heater shield (L) re-authored with smooth non-collapsed arm arcs,
+# forearm twist sharing (tw_max=80), and clamped wrist swing (wrist_max=48) preserving the artist-authored blade
+# and heater-shield orientations. Eliminates Attack/Cheer/Idle's 85-139 deg wrist folds and 152-162 deg wrist
+# twists, widens Attack's recovery (el < 115 deg), and fixes Cheer.L's 158 deg collapsed shield elbow.
 import math
 from mathutils import Vector as V
+
 HERO = 'aldric'
-WR = -25.0     # the guard's blade tilted out about the forward axis: its upper half off his head from behind too
+TW_MAX = 80
+PSI_MAX = 30
+PSI_RATE = 6
 
-def ramp(f, pts):
-    for (a, wa), (b, wb) in zip(pts, pts[1:]):
-        if a <= f <= b:
-            t = (f - a) / float(b - a); t = t * t * (3 - 2 * t); return wa + (wb - wa) * t
-    return pts[-1][1] if f > pts[-1][0] else pts[0][1]
-GUARD = V((-0.58, 0.02, 1.58)); GUARD_POLE = V((-1.00, 0.10, 1.35))
-HIGH = V((-0.58, 0.00, 1.98)); HIGH_POLE = V((-1.00, 0.15, 1.70))
-POINT = V((-0.34, -0.50, 1.55)); POINT_POLE = V((-0.95, -0.15, 1.40))
+# Shoulders: R (-0.340, 0.070, 1.380), L (+0.340, 0.070, 1.380), Lu=0.336, Lf=0.289 (tot=0.625), forearm_twist present
+GUARD_R = V((-0.60, -0.02, 1.58))
+GUARD_POLE_R = V((-1.00, 0.12, 1.36))
+HIGH_R = V((-0.58, -0.02, 1.96))
+HIGH_POLE_R = V((-1.00, 0.16, 1.70))
+POINT_R = V((-0.34, -0.50, 1.55))
+POINT_POLE_R = V((-0.94, -0.14, 1.40))
+IDLE_R = V((-0.38, -0.06, 0.88))
+IDLE_POLE_R = V((-0.84, 0.22, 1.04))
 
-def guard(f, n=40):
-    return GUARD + V((0, 0, 0.012 * math.sin(2 * math.pi * f / n))), GUARD_POLE
+SHIELD_COMBAT = V((0.30, -0.24, 1.18))
+SHIELD_POLE = V((0.82, 0.08, 1.12))
+SHIELD_HIGH = V((0.52, -0.16, 1.62))
+SHIELD_HIGH_POLE = V((0.94, 0.08, 1.40))
+SHIELD_IDLE = V((0.40, 0.04, 0.90))
+SHIELD_IDLE_POLE = V((0.86, 0.24, 1.06))
+
+
+def guard_r(f, n=40):
+    return GUARD_R + V((0, 0, 0.010 * math.sin(2 * math.pi * f / n))), GUARD_POLE_R
+
+
+def combat_l(f, n=40):
+    return SHIELD_COMBAT + V((0, 0, 0.008 * math.sin(2 * math.pi * f / n))), SHIELD_POLE
+
+
+def idle_l(f, n=120):
+    return SHIELD_IDLE + V((0, 0.015 * math.sin(2 * math.pi * f / n), 0)), SHIELD_IDLE_POLE
+
 
 CLIPS = {
-    'Combat': {'R': guard, 'hand_R': 'world', 'loop': True, 'world_rot': ((0, 1, 0), WR)},
-    'Attack': {   # CUT at frame 7
-        'R': [(0, GUARD, GUARD_POLE), (3, V((-0.60, 0.05, 1.66)), GUARD_POLE), (6, V((-0.42, -0.40, 1.42)), POINT_POLE),
-              (9, V((-0.12, -0.47, 1.16)), V((-0.80, -0.20, 1.20))), (12, V((-0.04, -0.42, 1.12)), V((-0.80, -0.20, 1.15))),
-              (15, V((-0.52, -0.28, 1.32)), V((-0.90, -0.10, 1.25))), (18, V((-0.50, -0.06, 1.50)), GUARD_POLE), (21, GUARD, GUARD_POLE)],
-        'hand_R': 'world', 'hand_smooth': 1.0, 'world_rot': lambda f: ((0, 1, 0), WR * ramp(f, [(0, 1), (4, 1), (6, 0), (11, 0), (15, 3.6), (21, 1)])),
+    'Combat': {
+        'R': guard_r,
+        'L': combat_l,
+        'hand_R': 'world', 'hand_L': 'world',
+        'tw_max': 80, 'wrist_max': 48, 'hand_smooth': 1.5,
+        'loop': True,
     },
-    'Ability': {   # GATHER 16, STRIKE 30
-        'R': [(0, GUARD, GUARD_POLE), (3, V((-0.58, -0.01, 1.66)), GUARD_POLE), (6, V((-0.58, -0.01, 1.82)), HIGH_POLE), (10, HIGH, HIGH_POLE),
-              (24, HIGH, HIGH_POLE), (27, V((-0.52, -0.12, 1.90)), HIGH_POLE), (30, POINT, POINT_POLE), (39, POINT, POINT_POLE),
-              (42, V((-0.40, -0.36, 1.58)), POINT_POLE), (45, V((-0.50, -0.16, 1.58)), GUARD_POLE), (50, GUARD, GUARD_POLE)],
-        'hand_R': 'world', 'hand_smooth': 1.0, 'world_rot': lambda f: ((0, 1, 0), WR * ramp(f, [(0, 1), (6, 0), (42, 0), (50, 1)])),
+    'Attack': {   # cleave CUT at frame 7: high guard -> diagonal cleave across front -> smooth recovery
+        'R': [(0, GUARD_R, GUARD_POLE_R),
+              (3, V((-0.62, 0.04, 1.66)), GUARD_POLE_R),
+              (6, V((-0.44, -0.40, 1.44)), POINT_POLE_R),
+              (9, V((-0.14, -0.48, 1.18)), V((-0.82, -0.18, 1.18))),
+              (12, V((-0.08, -0.44, 1.14)), V((-0.80, -0.16, 1.14))),
+              (15, V((-0.48, -0.32, 1.32)), V((-0.92, -0.06, 1.24))),
+              (18, V((-0.58, -0.14, 1.48)), GUARD_POLE_R),
+              (21, GUARD_R, GUARD_POLE_R)],
+        'L': [(0, SHIELD_COMBAT, SHIELD_POLE),
+              (4, V((0.34, -0.16, 1.18)), SHIELD_POLE),
+              (10, V((0.30, -0.26, 1.18)), SHIELD_POLE),
+              (21, SHIELD_COMBAT, SHIELD_POLE)],
+        'hand_R': 'world', 'hand_L': 'world',
+        'tw_max': 80, 'wrist_max': 48, 'hand_smooth': 1.5,
+    },
+    'Ability': {   # Holy Lance: GATHER 16 (sword raised to sky), STRIKE 30 (pointed forward)
+        'R': [(0, GUARD_R, GUARD_POLE_R),
+              (4, V((-0.60, -0.02, 1.74)), HIGH_POLE_R),
+              (10, HIGH_R, HIGH_POLE_R),
+              (24, HIGH_R, HIGH_POLE_R),
+              (27, V((-0.50, -0.18, 1.84)), HIGH_POLE_R),
+              (30, POINT_R, POINT_POLE_R),
+              (39, POINT_R, POINT_POLE_R),
+              (43, V((-0.44, -0.32, 1.56)), POINT_POLE_R),
+              (47, V((-0.56, -0.12, 1.58)), GUARD_POLE_R),
+              (50, GUARD_R, GUARD_POLE_R)],
+        'L': [(0, SHIELD_COMBAT, SHIELD_POLE),
+              (12, V((0.34, -0.12, 1.08)), SHIELD_POLE),
+              (30, V((0.32, -0.14, 1.08)), SHIELD_POLE),
+              (42, V((0.32, -0.18, 1.14)), SHIELD_POLE),
+              (50, SHIELD_COMBAT, SHIELD_POLE)],
+        'hand_R': 'world', 'hand_L': 'world',
+        'tw_max': 80, 'wrist_max': 48, 'hand_smooth': 1.5,
     },
     'Cheer': {
-        'R': [(0, GUARD, GUARD_POLE), (3, V((-0.58, -0.01, 1.80)), HIGH_POLE), (6, HIGH, HIGH_POLE), (12, HIGH + V((0, 0, -0.02)), HIGH_POLE),
-              (24, HIGH, HIGH_POLE), (33, HIGH + V((0, 0, -0.02)), HIGH_POLE), (36, V((-0.58, -0.01, 1.82)), HIGH_POLE), (40, GUARD, GUARD_POLE)],
-        'hand_R': 'world', 'hand_smooth': 1.0, 'world_rot': lambda f: ((0, 1, 0), WR * ramp(f, [(0, 1), (6, 0), (34, 0), (40, 1)])),
+        'R': [(0, GUARD_R, GUARD_POLE_R),
+              (3, V((-0.59, -0.02, 1.78)), HIGH_POLE_R),
+              (6, HIGH_R, HIGH_POLE_R),
+              (14, HIGH_R + V((0, 0, -0.04)), HIGH_POLE_R),
+              (24, HIGH_R, HIGH_POLE_R),
+              (33, HIGH_R + V((0, 0, -0.03)), HIGH_POLE_R),
+              (36, V((-0.59, -0.02, 1.78)), HIGH_POLE_R),
+              (40, GUARD_R, GUARD_POLE_R)],
+        'L': [(0, SHIELD_COMBAT, SHIELD_POLE),
+              (6, SHIELD_HIGH, SHIELD_HIGH_POLE),
+              (14, SHIELD_HIGH + V((0, 0, -0.04)), SHIELD_HIGH_POLE),
+              (24, SHIELD_HIGH, SHIELD_HIGH_POLE),
+              (33, SHIELD_HIGH, SHIELD_HIGH_POLE),
+              (40, SHIELD_COMBAT, SHIELD_POLE)],
+        'hand_R': 'world', 'hand_L': 'world',
+        'tw_max': 80, 'wrist_max': 48, 'hand_smooth': 1.5,
+    },
+    'Idle': {   # relaxed stance with brief longsword check at 72-84
+        'R': [(0, IDLE_R, IDLE_POLE_R),
+              (60, IDLE_R, IDLE_POLE_R),
+              (66, V((-0.34, -0.28, 1.18)), V((-0.84, 0.06, 1.12))),
+              (72, V((-0.29, -0.46, 1.44)), POINT_POLE_R),
+              (84, V((-0.27, -0.47, 1.45)), POINT_POLE_R),
+              (90, V((-0.34, -0.26, 1.16)), V((-0.84, 0.06, 1.12))),
+              (96, IDLE_R, IDLE_POLE_R),
+              (120, IDLE_R, IDLE_POLE_R)],
+        'L': idle_l,
+        'hand_R': 'world', 'hand_L': 'world',
+        'tw_max': 80, 'wrist_max': 48, 'hand_smooth': 1.5,
+        'loop': True,
     },
 }

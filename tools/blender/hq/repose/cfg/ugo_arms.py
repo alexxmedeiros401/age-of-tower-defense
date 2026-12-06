@@ -1,10 +1,15 @@
 # Ugo (Stone hero): Throw re-authored (the old whip crossed the face and folded the left arm behind the hood),
-# Ability's raised arms spread to the sides of the sabertooth hood. Whirl, Idle, Cheer keep their arms.
+# Ability's raised arms spread to the sides of the sabertooth hood, and Cheer's left arm smoothed so it doesn't
+# fold to 138 deg with a 91 deg wrist bend. Whirl and Idle keep their clean shipped arms.
 import math
 from mathutils import Vector as V
+
 HERO = 'ugo'
-UP_R = V((-0.75, 0.05, 1.87)); UP_POLE_R = V((-1.15, 0.10, 1.50))      # the whirl pose (Whirl's ends)
-AIM_L = V((0.46, -0.47, 1.57)); AIM_POLE_L = V((0.75, -0.10, 1.25))   # left hand pointing at the target
+UP_R = V((-0.75, 0.05, 1.87))
+UP_POLE_R = V((-1.15, 0.10, 1.50))       # the whirl pose (Whirl's ends)
+AIM_L = V((0.46, -0.47, 1.57))
+AIM_POLE_L = V((0.75, -0.10, 1.25))      # left hand pointing at the target
+
 CLIPS = {
     'Throw': {   # release at frame 3: whip forward out beside the hood, follow through, reload at the hip pouch
         'R': [(0, UP_R, UP_POLE_R),
@@ -36,5 +41,16 @@ CLIPS = {
               (38, V((0.45, -0.22, 1.12)), V((1.0, 0.30, 1.15))),
               (48, V((0.33, 0.00, 1.08)), V((0.9, 0.35, 1.15)))],
         'hand_L': 'straight', 'keep_world': ['sling'], 'blend': (3, 3),
+    },
+    'Cheer': {   # smooth left-arm fist pumps out beside his sabertooth hood (no 138 deg elbow collapse / 91 deg wrist)
+        'L': [(0, V((0.42, -0.04, 1.06)), V((0.96, 0.25, 1.15))),
+              (6, V((0.66, -0.10, 1.92)), V((1.12, 0.12, 1.62))),
+              (12, V((0.62, -0.14, 1.56)), V((1.08, 0.14, 1.38))),
+              (18, V((0.62, -0.14, 1.56)), V((1.08, 0.14, 1.38))),
+              (24, V((0.66, -0.10, 1.94)), V((1.12, 0.12, 1.64))),
+              (30, V((0.62, -0.14, 1.58)), V((1.08, 0.14, 1.40))),
+              (35, V((0.52, -0.10, 1.26)), V((1.00, 0.22, 1.20))),
+              (40, V((0.42, -0.04, 1.06)), V((0.96, 0.25, 1.15)))],
+        'hand_L': 'straight',
     },
 }
