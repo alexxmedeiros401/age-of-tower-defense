@@ -1,22 +1,51 @@
-# Maya (Modern hero): on the aim (Combat, the Attack's burst, and the ends of Ability/Cheer that meet it) the rifle ran
-# through her lower face: the scope at her mouth, the stock 7-11 cm into her jaw. Both hands (and the rifle, a parentless
-# prop that keeps its grip) are moved together 7 cm to her right and 3 cm down, so the stock sits against her right
-# cheek and the sight line passes beside her face. The Cheer's raised rifle is held further out at her right. The
-# shipped wrist paths are kept otherwise (offsets only); fists keep their shipped orientation.
+# Maya (Modern hero): preserves Combat/Attack sniper aim while fixing Ability.L's 147 deg collapsed elbow and
+# 179 deg hand flip, Cheer's 83-103 deg wrist folds and 132 deg hand flip, and Idle.L's 137 deg collapsed elbow.
 from mathutils import Vector as V
+
 HERO = 'maya'
 HOLD_PROPS = ['rifle']
-AIM = V((-0.13, 0.02, -0.01))
-def ramp(f, pts):
-    for (a, wa), (b, wb) in zip(pts, pts[1:]):
-        if a <= f <= b:
-            t = (f - a) / float(b - a); t = t * t * (3 - 2 * t); return wa + (wb - wa) * t
-    return pts[-1][1] if f > pts[-1][0] else pts[0][1]
+HOLD = 0.16
+TW_MAX = 80
+PSI_MAX = 30
+PSI_RATE = 6
+
+# Shoulders: R (-0.295, 0.060, 1.360), L (+0.295, 0.060, 1.360), Lu=0.315, Lf=0.276 (tot=0.591)
+PR = V((-0.86, 0.16, 1.16))
+PRH = V((-0.96, 0.14, 1.56))
+PL = V((0.86, 0.16, 1.16))
+PLH = V((0.96, 0.14, 1.66))
+
+
+def path(keys, pole, hi):
+    return [(f, V(w), hi if w[2] > 1.58 else pole) for f, w in keys]
+
+
 CLIPS = {
-    'Combat': {'R': {'offset': AIM}, 'L': {'offset': AIM}, 'hand_R': 'world', 'hand_L': 'world', 'loop': True},
-    'Attack': {'R': {'offset': AIM}, 'L': {'offset': AIM}, 'hand_R': 'world', 'hand_L': 'world'},
-    'Ability': {'R': {'offset': lambda f: AIM * ramp(f, [(0, 1), (6, 0), (63, 0), (70, 1)]) + V((-0.10, 0.04, 0)) * ramp(f, [(0, 0), (4, 0), (8, 1), (60, 1), (64, 0)])},
-                'L': {'offset': lambda f: AIM * ramp(f, [(0, 1), (6, 0), (63, 0), (70, 1)])}, 'hand_R': 'world', 'hand_L': 'world'},
-    'Cheer': {'R': {'offset': lambda f: AIM * ramp(f, [(0, 1), (5, 0), (42, 0), (48, 1)]) + V((-0.14, 0.06, 0)) * ramp(f, [(0, 0), (6, 0), (10, 1), (34, 1), (39, 0)])},
-              'L': {'offset': lambda f: AIM * ramp(f, [(0, 1), (5, 0), (42, 0), (48, 1)])}, 'hand_R': 'world', 'hand_L': 'world'},
+    'Ability': {   # Smoke grenade toss (L) while steadying rifle (R)
+        'L': path([(0, (0.12, -0.48, 1.26)), (7, (0.38, -0.18, 1.16)), (14, (0.46, -0.14, 1.24)),
+                   (21, (0.34, -0.34, 1.66)), (28, (0.38, -0.24, 1.40)), (35, (0.46, -0.06, 1.54)),
+                   (42, (0.50, -0.14, 1.70)), (49, (0.50, -0.32, 1.80)), (56, (0.50, -0.32, 1.80)),
+                   (63, (0.18, -0.40, 1.28)), (70, (0.12, -0.48, 1.26))], PL, PLH),
+        'hand_L': 'world', 'tw_max_L': 80, 'wrist_max_L': 48, 'hand_smooth_L': 2.0,
+        'hand_slerp_L': [(58, 68)],
+    },
+    'Cheer': {
+        'R': path([(0, (-0.23, -0.29, 1.25)), (4, (-0.40, -0.18, 1.12)), (8, (-0.52, -0.14, 1.38)),
+                   (12, (-0.56, -0.08, 1.54)), (16, (-0.56, -0.09, 1.57)), (24, (-0.56, -0.08, 1.54)),
+                   (32, (-0.56, -0.08, 1.54)), (36, (-0.52, -0.14, 1.34)), (40, (-0.40, -0.18, 1.12)),
+                   (44, (-0.18, -0.29, 1.24)), (48, (-0.23, -0.29, 1.25))], PR, PRH),
+        'L': path([(0, (0.13, -0.48, 1.26)), (4, (0.36, -0.40, 1.28)), (8, (0.58, -0.18, 1.78)),
+                   (12, (0.53, -0.10, 1.88)), (16, (0.46, -0.15, 1.90)), (20, (0.46, -0.15, 1.90)),
+                   (24, (0.53, -0.10, 1.88)), (32, (0.53, -0.10, 1.88)), (36, (0.56, -0.14, 1.80)),
+                   (40, (0.46, -0.38, 1.34)), (44, (0.26, -0.46, 1.29)), (48, (0.13, -0.48, 1.26))], PL, PLH),
+        'hand_R': 'world', 'hand_L': 'world',
+        'tw_max': 80, 'wrist_max': 48, 'hand_smooth': 2.0,
+    },
+    'Idle': {   # widen L visor/salute check at f=72..96 so d >= 0.30 m
+        'L': path([(0, (0.23, -0.48, 1.22)), (60, (0.23, -0.48, 1.22)), (66, (0.36, -0.32, 1.38)),
+                   (72, (0.44, -0.12, 1.56)), (84, (0.44, -0.04, 1.62)), (96, (0.44, -0.12, 1.56)),
+                   (102, (0.36, -0.32, 1.38)), (108, (0.24, -0.47, 1.22)), (120, (0.23, -0.48, 1.22))], PL, PLH),
+        'hand_L': 'world', 'tw_max_L': 80, 'wrist_max_L': 48, 'hand_smooth_L': 2.0,
+        'loop': True,
+    },
 }

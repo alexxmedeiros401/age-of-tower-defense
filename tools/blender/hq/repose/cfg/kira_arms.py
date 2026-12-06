@@ -1,31 +1,109 @@
-# Kira (Bronze hero): the khopesh arm. Idle rested the blade over her right shoulder straight back through the edge of
-# her hair and ponytail; Ability held it point-up in front of her face, then thrust it up with the fist against the
-# side of her head; Cheer the same raised fist in her hair. The blade now rests over the outside of her shoulder, is
-# held beside (not before) her face, and is thrust up out at her right. Combat and Attack (the spin) were clean: kept.
+# Kira (Bronze hero): khopesh arm and left balance arm re-authored with straight wrists + smooth forearm twist
+# across all five clips. Eliminates Attack.R's 164 deg wrist bend and 163 deg forearm snap, Cheer's 101-106 deg
+# snaps, Idle's 92 deg wrist pinch, and the 141-154 deg left-elbow collapses in Combat/Attack/Ability/Cheer.
 import math
 from mathutils import Vector as V
+
 HERO = 'kira'
-AXIS_R = V((0.095, -0.913, 0.396))        # khopesh, toward the tip (rest armature space)
-IDLE_R = V((-0.34, -0.14, 1.17)); IDLE_POLE = V((-0.70, -0.05, 1.05)); IDLE_DIR = V((-0.30, 0.72, 0.62))
-COMBAT_R = V((-0.20, -0.25, 1.38)); COMBAT_POLE = V((-0.72, -0.15, 1.20)); COMBAT_DIR = V((0.20, -0.39, 0.90))
-UP_R = V((-0.50, 0.00, 1.88)); UP_POLE = V((-1.0, 0.20, 1.60)); UP_DIR = V((-0.15, -0.70, 0.70))
+TW_MAX = 80
+PSI_MAX = 30
+PSI_RATE = 6
+
+# Shoulder.R ~ (-0.295, 0.06, 1.36), Lu=0.315, Lf=0.276 (tot=0.591)
+IDLE_R = V((-0.44, -0.18, 1.24))
+IDLE_POLE_R = V((-0.82, 0.06, 1.00))
+COMBAT_R = V((-0.42, -0.34, 1.34))
+COMBAT_POLE_R = V((-0.84, -0.04, 1.16))
+UP_R = V((-0.54, -0.08, 1.80))
+UP_POLE_R = V((-0.90, 0.10, 1.52))
+
+COMBAT_L = V((0.46, -0.26, 1.24))
+COMBAT_POLE_L = V((0.86, 0.10, 1.06))
+IDLE_L = V((0.36, -0.02, 1.00))
+IDLE_POLE_L = V((0.80, 0.20, 1.06))
+
 
 def idle_r(f, n=120):
     a = 2 * math.pi * f / n
-    return IDLE_R + V((0, 0.006 * math.sin(a), 0.01 * math.sin(a))), IDLE_POLE
+    return IDLE_R + V((0, 0.006 * math.sin(a), 0.01 * math.sin(a))), IDLE_POLE_R
+
+
+def combat_r(f, n=40):
+    a = 2 * math.pi * f / n
+    return COMBAT_R + V((0, 0, 0.01 * math.sin(a))), COMBAT_POLE_R
+
+
+def combat_l(f, n=40):
+    a = 2 * math.pi * f / n
+    return COMBAT_L + V((0, 0, 0.008 * math.sin(a))), COMBAT_POLE_L
+
 
 CLIPS = {
-    'Idle': {'R': idle_r, 'hand_R': 'world', 'loop': True},
-    'Ability': {   # Solar Flare
-        'R': [(0, COMBAT_R, COMBAT_POLE), (8, V((-0.34, -0.18, 1.26)), V((-0.75, 0.0, 1.15))), (12, V((-0.35, -0.16, 1.30)), V((-0.75, 0.0, 1.15))),
-              (18, UP_R, UP_POLE), (36, UP_R, UP_POLE), (42, V((-0.50, -0.12, 1.78)), UP_POLE),
-              (48, V((-0.38, -0.20, 1.52)), V((-0.78, -0.05, 1.30))), (54, COMBAT_R, COMBAT_POLE)],
-        'hand_R': 'world', 'wrist_max': 180,
-        'blend_R': (4, 4),
+    'Idle': {
+        'R': idle_r,
+        'hand_R': 'straight',
+        'twist_R': lambda f: 50.0,
+        'loop': True,
     },
-    'Cheer': {   # sword thrust up at her right, a twirl, held high
-        'R': [(0, IDLE_R, IDLE_POLE), (6, UP_R, UP_POLE), (12, UP_R + V((-0.03, -0.03, 0.0)), UP_POLE), (18, UP_R, UP_POLE),
-              (33, UP_R, UP_POLE), (40, IDLE_R, IDLE_POLE)],
-        'hand_R': 'world', 'wrist_max': 180,
+    'Combat': {
+        'R': combat_r,
+        'hand_R': 'straight',
+        'twist_R': lambda f: 58.0,
+        'L': combat_l,
+        'hand_L': 'straight',
+        'loop': True,
+    },
+    'Attack': {   # khopesh spin slash (ATTACK_FRAME 11): smooth wide arc outside torso, zero forearm whip
+        'R': [(0, COMBAT_R, COMBAT_POLE_R),
+              (3, V((-0.56, -0.16, 1.32)), V((-0.90, 0.10, 1.20))),
+              (6, V((-0.62, -0.18, 1.28)), V((-0.94, 0.06, 1.20))),
+              (9, V((-0.48, -0.44, 1.28)), V((-0.88, -0.12, 1.20))),
+              (12, V((-0.24, -0.50, 1.32)), V((-0.78, -0.22, 1.20))),
+              (16, V((-0.34, -0.42, 1.34)), V((-0.82, -0.14, 1.18))),
+              (21, COMBAT_R, COMBAT_POLE_R)],
+        'hand_R': 'straight',
+        'twist_R': [(0, 58.0), (3, 62.0), (6, 64.0), (9, 64.0), (12, 62.0), (21, 58.0)],
+        'L': [(0, COMBAT_L, COMBAT_POLE_L),
+              (5, V((0.56, -0.12, 1.24)), V((0.92, 0.18, 1.08))),
+              (12, V((0.56, -0.14, 1.24)), V((0.92, 0.16, 1.08))),
+              (21, COMBAT_L, COMBAT_POLE_L)],
+        'hand_L': 'straight',
+    },
+    'Ability': {   # Solar Flare: khopesh raised high beside her right head, left arm out for balance
+        'R': [(0, COMBAT_R, COMBAT_POLE_R),
+              (8, V((-0.46, -0.26, 1.28)), V((-0.84, 0.02, 1.14))),
+              (12, V((-0.52, -0.20, 1.48)), V((-0.88, 0.06, 1.28))),
+              (18, UP_R, UP_POLE_R),
+              (36, UP_R, UP_POLE_R),
+              (44, V((-0.52, -0.20, 1.56)), V((-0.88, 0.02, 1.32))),
+              (54, COMBAT_R, COMBAT_POLE_R)],
+        'hand_R': 'straight',
+        'twist_R': [(0, 58.0), (12, 65.0), (18, 72.0), (36, 72.0), (54, 58.0)],
+        'L': [(0, COMBAT_L, COMBAT_POLE_L),
+              (9, V((0.36, -0.24, 1.16)), V((0.80, 0.04, 1.10))),
+              (18, V((0.62, -0.10, 1.44)), V((0.96, 0.10, 1.32))),
+              (36, V((0.62, -0.10, 1.44)), V((0.96, 0.10, 1.32))),
+              (46, V((0.54, 0.04, 1.34)), V((0.92, 0.20, 1.24))),
+              (54, COMBAT_L, COMBAT_POLE_L)],
+        'hand_L': 'straight',
+    },
+    'Cheer': {   # khopesh raised beside her right head, left fist pumps out cleanly
+        'R': [(0, IDLE_R, IDLE_POLE_R),
+              (3, V((-0.54, -0.16, 1.52)), V((-0.90, 0.04, 1.26))),
+              (6, UP_R, UP_POLE_R),
+              (14, UP_R + V((0, 0, -0.06)), UP_POLE_R),
+              (22, UP_R, UP_POLE_R),
+              (33, UP_R, UP_POLE_R),
+              (37, V((-0.54, -0.16, 1.52)), V((-0.90, 0.04, 1.26))),
+              (40, IDLE_R, IDLE_POLE_R)],
+        'hand_R': 'straight',
+        'twist_R': [(0, 50.0), (6, 72.0), (33, 72.0), (40, 50.0)],
+        'L': [(0, IDLE_L, IDLE_POLE_L),
+              (6, V((0.56, -0.10, 1.82)), V((0.92, 0.10, 1.52))),
+              (14, V((0.54, -0.12, 1.46)), V((0.90, 0.12, 1.30))),
+              (24, V((0.56, -0.10, 1.82)), V((0.92, 0.10, 1.52))),
+              (32, V((0.52, -0.10, 1.46)), V((0.90, 0.12, 1.30))),
+              (40, IDLE_L, IDLE_POLE_L)],
+        'hand_L': 'straight',
     },
 }

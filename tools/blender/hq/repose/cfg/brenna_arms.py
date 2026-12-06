@@ -1,38 +1,124 @@
-# Brenna (Iron hero): the overhand spear fist sat at her cheek in Combat and drove straight across in front of her chin
-# for the thrust (Attack), the shaft beats on the shield came across her chin (Ability) and the raised spear went up from
-# a fist over her brow with the shaft down across her face (Ability's roar, Cheer). The spear fist now sits out beside
-# her head, thrusts forward at her right, beats the shield low in front, and is raised out at her right; the spear keeps
-# its shipped orientation in every frame (only where the fist is changes). Shield arm and Idle: clean, kept.
+# Brenna (Iron hero): overhand spear (R) and round shield (L) re-authored with straight wrists + smooth twist.
+# Eliminates 'world' mode's 109-176 deg right-wrist twist/bend and the 151-153 deg left-elbow collapses and
+# 94-114 deg left-wrist bends/snaps in Ability, Cheer, and Idle.
 import math
 from mathutils import Vector as V
+
 HERO = 'brenna'
-COMBAT = V((-0.46, 0.06, 1.58)); COMBAT_POLE = V((-0.95, 0.15, 1.40))
-HIGH = V((-0.52, -0.05, 1.92)); HIGH_POLE = V((-0.95, 0.15, 1.65))
-RAISE = V((-0.46, -0.10, 1.72)); RAISE_POLE = V((-0.95, 0.10, 1.50))
-BEAT = V((-0.30, -0.42, 1.30)); BEAT_POLE = V((-0.85, -0.10, 1.25))
-THRUST = V((-0.38, -0.46, 1.50)); THRUST_POLE = V((-0.90, -0.10, 1.45))
+TW_MAX = 80
+PSI_MAX = 30
+PSI_RATE = 6
+
+# Shoulder.R ~ (-0.295, 0.06, 1.36), Lu=0.315, Lf=0.276 (tot=0.591)
+COMBAT_R = V((-0.56, 0.02, 1.54))
+COMBAT_POLE_R = V((-0.88, -0.08, 1.12))
+THRUST_R = V((-0.40, -0.46, 1.44))
+THRUST_POLE_R = V((-0.88, -0.04, 1.38))
+BEAT_R = V((-0.36, -0.42, 1.20))
+BEAT_POLE_R = V((-0.84, -0.04, 1.24))
+RAISE_R = V((-0.52, -0.14, 1.66))
+RAISE_POLE_R = V((-0.90, -0.06, 1.30))
+HIGH_R = V((-0.54, -0.12, 1.80))
+HIGH_POLE_R = V((-0.90, -0.08, 1.42))
+
+# Left arm (round shield)
+SHIELD_COMBAT = V((0.36, -0.26, 1.14))
+SHIELD_POLE = V((0.78, 0.06, 1.08))
+SHIELD_HIGH = V((0.50, -0.14, 1.58))
+SHIELD_HIGH_POLE = V((0.90, 0.08, 1.36))
+SHIELD_IDLE = V((0.38, -0.18, 1.04))
+SHIELD_IDLE_POLE = V((0.80, 0.24, 1.06))
+
 
 def combat_r(f, n=40):
-    return COMBAT + V((0, 0, 0.012 * math.sin(2 * math.pi * f / n))), COMBAT_POLE
+    return COMBAT_R + V((0, 0, 0.012 * math.sin(2 * math.pi * f / n))), COMBAT_POLE_R
+
+
+def combat_l(f, n=40):
+    return SHIELD_COMBAT + V((0, 0, 0.008 * math.sin(2 * math.pi * f / n))), SHIELD_POLE
+
+
+def idle_l(f, n=120):
+    return SHIELD_IDLE + V((0, 0.01 * math.sin(2 * math.pi * f / n), 0)), SHIELD_IDLE_POLE
+
 
 CLIPS = {
-    'Combat': {'R': combat_r, 'hand_R': 'world', 'loop': True},
-    'Attack': {   # THRUST at frame 6
-        'R': [(0, COMBAT, COMBAT_POLE), (3, V((-0.50, 0.16, 1.62)), COMBAT_POLE), (6, THRUST, THRUST_POLE),
-              (9, THRUST + V((0, -0.01, -0.01)), THRUST_POLE), (12, V((-0.40, -0.40, 1.50)), THRUST_POLE),
-              (15, V((-0.44, -0.20, 1.53)), COMBAT_POLE), (18, V((-0.46, -0.02, 1.56)), COMBAT_POLE), (21, COMBAT, COMBAT_POLE)],
-        'hand_R': 'world', 'hand_smooth': 1.0,
+    'Idle': {
+        'L': idle_l,
+        'hand_L': 'straight',
+        'twist_L': lambda f: 15.0,
+        'loop': True,
     },
-    'Ability': {   # War Cry: CLASH 11 and 19, ROAR 26
-        'R': [(0, COMBAT, COMBAT_POLE), (3, V((-0.44, -0.08, 1.58)), RAISE_POLE), (7, RAISE, RAISE_POLE), (11, BEAT, BEAT_POLE),
-              (15, RAISE, RAISE_POLE), (19, BEAT, BEAT_POLE), (22, V((-0.40, -0.25, 1.55)), RAISE_POLE), (26, HIGH, HIGH_POLE),
-              (39, HIGH, HIGH_POLE), (42, HIGH + V((0, 0, -0.04)), HIGH_POLE), (45, V((-0.46, 0.0, 1.66)), COMBAT_POLE),
-              (48, COMBAT, COMBAT_POLE)],
-        'hand_R': 'world', 'hand_smooth': 1.5,
+    'Combat': {
+        'R': combat_r,
+        'hand_R': 'straight',
+        'twist_R': lambda f: -72.0,
+        'L': combat_l,
+        'hand_L': 'straight',
+        'twist_L': lambda f: 15.0,
+        'loop': True,
     },
-    'Cheer': {
-        'R': [(0, COMBAT, COMBAT_POLE), (3, V((-0.50, -0.08, 1.80)), HIGH_POLE), (6, HIGH, HIGH_POLE), (33, HIGH, HIGH_POLE),
-              (36, V((-0.50, -0.06, 1.84)), HIGH_POLE), (40, COMBAT, COMBAT_POLE)],
-        'hand_R': 'world', 'hand_smooth': 1.5,
+    'Attack': {   # overhand spear thrust at frame 6 (ATTACK_FRAME 7)
+        'R': [(0, COMBAT_R, COMBAT_POLE_R),
+              (2, V((-0.58, 0.08, 1.56)), V((-0.90, -0.04, 1.16))),
+              (4, V((-0.50, -0.22, 1.50)), V((-0.90, -0.06, 1.28))),
+              (6, THRUST_R, THRUST_POLE_R),
+              (9, THRUST_R + V((0, -0.02, -0.01)), THRUST_POLE_R),
+              (13, V((-0.46, -0.34, 1.48)), V((-0.88, -0.06, 1.30))),
+              (17, V((-0.52, -0.14, 1.52)), COMBAT_POLE_R),
+              (21, COMBAT_R, COMBAT_POLE_R)],
+        'hand_R': 'straight',
+        'twist_R': [(0, -72.0), (2, -72.0), (6, -62.0), (9, -62.0), (21, -72.0)],
+        'L': [(0, SHIELD_COMBAT, SHIELD_POLE),
+              (6, V((0.40, -0.18, 1.12)), SHIELD_POLE),
+              (12, V((0.38, -0.22, 1.13)), SHIELD_POLE),
+              (21, SHIELD_COMBAT, SHIELD_POLE)],
+        'hand_L': 'straight',
+        'twist_L': lambda f: 15.0,
+    },
+    'Ability': {   # War Cry: CLASH 11 & 19 on shield, ROAR 26-39 with spear & shield raised
+        'R': [(0, COMBAT_R, COMBAT_POLE_R),
+              (4, V((-0.52, -0.10, 1.58)), RAISE_POLE_R),
+              (7, RAISE_R, RAISE_POLE_R),
+              (11, BEAT_R, BEAT_POLE_R),
+              (15, RAISE_R, RAISE_POLE_R),
+              (19, BEAT_R, BEAT_POLE_R),
+              (23, V((-0.50, -0.24, 1.56)), RAISE_POLE_R),
+              (26, HIGH_R, HIGH_POLE_R),
+              (39, HIGH_R, HIGH_POLE_R),
+              (44, V((-0.54, -0.06, 1.66)), RAISE_POLE_R),
+              (48, COMBAT_R, COMBAT_POLE_R)],
+        'hand_R': 'straight',
+        'twist_R': [(0, -72.0), (7, -55.0), (11, -35.0), (15, -55.0), (19, -35.0),
+                    (26, -65.0), (39, -65.0), (48, -72.0)],
+        'L': [(0, SHIELD_COMBAT, SHIELD_POLE),
+              (11, V((0.34, -0.32, 1.18)), SHIELD_POLE),
+              (19, V((0.34, -0.32, 1.18)), SHIELD_POLE),
+              (26, SHIELD_HIGH, SHIELD_HIGH_POLE),
+              (39, SHIELD_HIGH, SHIELD_HIGH_POLE),
+              (44, V((0.44, -0.20, 1.36)), SHIELD_POLE),
+              (48, SHIELD_COMBAT, SHIELD_POLE)],
+        'hand_L': 'straight',
+        'twist_L': [(0, 15.0), (26, 25.0), (39, 25.0), (48, 15.0)],
+    },
+    'Cheer': {   # spear & shield hoisted up from Combat pose
+        'R': [(0, COMBAT_R, COMBAT_POLE_R),
+              (3, V((-0.56, -0.08, 1.70)), HIGH_POLE_R),
+              (6, HIGH_R, HIGH_POLE_R),
+              (14, HIGH_R + V((0, 0, -0.06)), HIGH_POLE_R),
+              (22, HIGH_R, HIGH_POLE_R),
+              (33, HIGH_R, HIGH_POLE_R),
+              (37, V((-0.56, -0.08, 1.70)), HIGH_POLE_R),
+              (40, COMBAT_R, COMBAT_POLE_R)],
+        'hand_R': 'straight',
+        'twist_R': [(0, -72.0), (6, -65.0), (33, -65.0), (40, -72.0)],
+        'L': [(0, SHIELD_COMBAT, SHIELD_POLE),
+              (6, SHIELD_HIGH, SHIELD_HIGH_POLE),
+              (14, SHIELD_HIGH + V((0, 0, -0.05)), SHIELD_HIGH_POLE),
+              (24, SHIELD_HIGH, SHIELD_HIGH_POLE),
+              (33, SHIELD_HIGH, SHIELD_HIGH_POLE),
+              (40, SHIELD_COMBAT, SHIELD_POLE)],
+        'hand_L': 'straight',
+        'twist_L': [(0, 15.0), (6, 25.0), (33, 25.0), (40, 15.0)],
     },
 }
