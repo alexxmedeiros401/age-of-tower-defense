@@ -1,6 +1,6 @@
-# Ada (Industrial hero): spanner (Ability) and two-handed launcher (Cheer) re-authored with smooth transitions
-# (removing Cheer's 1-frame 179 deg toss teleport), non-collapsed Ability.L path (d >= 0.30 m), forearm twist
-# sharing (tw_max=80), and clamped wrist swing (wrist_max=48).
+# Ada (Industrial hero): adds snappy two-handed launcher firing recoil + muzzle kick on Attack (SHOT 1),
+# keeps Ability spanner raise clean & tight beside her head, and preserves smooth Cheer lift.
+import math
 from mathutils import Vector as V
 
 HERO = 'ada'
@@ -9,7 +9,6 @@ TW_MAX = 80
 PSI_MAX = 30
 PSI_RATE = 6
 
-# Shoulders: R (-0.295, 0.060, 1.360), L (+0.295, 0.060, 1.360), Lu=0.315, Lf=0.276 (tot=0.591)
 PR = V((-0.90, 0.20, 1.15))
 PRH = V((-1.00, 0.15, 1.70))
 PL = V((0.90, 0.18, 1.15))
@@ -29,8 +28,26 @@ def both(keys, side):
     return out
 
 
+def recoil_env(f):
+    # SHOT 1: crisp kickback peak at f=3..4, smooth settle by f=14
+    if f <= 1 or f >= 15:
+        return 0.0
+    if f <= 4:
+        return math.sin(((f - 1) / 3.0) * math.pi * 0.5)
+    t = 1.0 - (f - 4) / 11.0
+    return t * t
+
+
+def atk_off(f):
+    k = recoil_env(f)
+    return V((0.0, 0.11 * k, 0.05 * k))
+
+
+def atk_rot(f):
+    return ((1, 0, 0), -18.0 * recoil_env(f))
+
+
 UP = (0.0, 0.0, 0.0)
-# Smooth 4-frame lift (4->10) and lower (34->40) keeping both hands locked on the launcher
 CH = [(0, (-0.10, -0.28, 1.11), (0.31, -0.38, 1.00), UP),
       (3, (-0.16, -0.43, 1.29), (0.21, -0.43, 1.34), (0, -0.06, -0.03)),
       (6, (-0.26, -0.42, 1.48), (0.18, -0.42, 1.54), (-0.10, -0.04, -0.04)),
@@ -45,12 +62,19 @@ CH = [(0, (-0.10, -0.28, 1.11), (0.31, -0.38, 1.00), UP),
       (48, (-0.10, -0.28, 1.11), (0.31, -0.38, 1.00), UP)]
 
 CLIPS = {
-    'Ability': {   # Overdrive: SIGNAL 36-46 (spanner high), widened Ability.L so d >= 0.30 m
+    'Attack': {   # SHOT 1: crisp two-handed launcher kickback & muzzle pitch
+        'R': {'offset': atk_off, 'full': 0.04},
+        'L': {'offset': atk_off, 'full': 0.04},
+        'hand_R': 'world', 'hand_L': 'world',
+        'world_rot_R': atk_rot, 'world_rot_L': atk_rot,
+        'tw_max': 80, 'wrist_max': 54, 'hand_smooth': 1.0,
+    },
+    'Ability': {   # Overdrive: SIGNAL 36-46 (spanner raised high beside head)
         'R': path([(0, (-0.10, -0.28, 1.11)), (3, (-0.11, -0.36, 1.02)), (6, (-0.10, -0.35, 1.08)),
                    (9, (-0.28, -0.02, 0.95)), (12, (-0.43, 0.06, 0.89)), (15, (-0.41, 0.08, 0.99)),
                    (18, (-0.34, -0.10, 1.12)), (21, (-0.26, -0.42, 1.26)), (24, (-0.27, -0.43, 1.29)),
                    (27, (-0.27, -0.43, 1.29)), (30, (-0.26, -0.42, 1.26)), (33, (-0.46, -0.20, 1.72)),
-                   (36, (-0.54, 0.00, 1.90)), (45, (-0.54, 0.00, 1.90)), (48, (-0.40, -0.32, 1.50)),
+                   (36, (-0.52, -0.04, 1.88)), (45, (-0.52, -0.04, 1.88)), (48, (-0.40, -0.32, 1.50)),
                    (51, (-0.33, -0.04, 1.10)), (54, (-0.42, 0.05, 0.94)), (57, (-0.32, 0.00, 0.93)),
                    (60, (-0.13, -0.38, 1.03)), (63, (-0.16, -0.34, 1.02)), (66, (-0.10, -0.28, 1.11)),
                    (68, (-0.10, -0.28, 1.11))], PR, PRH),

@@ -1,5 +1,6 @@
-# Maya (Modern hero): preserves Combat/Attack sniper aim while fixing Ability.L's 147 deg collapsed elbow and
-# 179 deg hand flip, Cheer's 83-103 deg wrist folds and 132 deg hand flip, and Idle.L's 137 deg collapsed elbow.
+# Maya (Modern hero): adds crisp two-handed sniper rifle firing recoil + muzzle kick on Attack
+# while preserving steady Combat aim, Ability smoke grenade toss, Cheer, and Idle.
+import math
 from mathutils import Vector as V
 
 HERO = 'maya'
@@ -9,7 +10,6 @@ TW_MAX = 80
 PSI_MAX = 30
 PSI_RATE = 6
 
-# Shoulders: R (-0.295, 0.060, 1.360), L (+0.295, 0.060, 1.360), Lu=0.315, Lf=0.276 (tot=0.591)
 PR = V((-0.86, 0.16, 1.16))
 PRH = V((-0.96, 0.14, 1.56))
 PL = V((0.86, 0.16, 1.16))
@@ -20,8 +20,33 @@ def path(keys, pole, hi):
     return [(f, V(w), hi if w[2] > 1.58 else pole) for f, w in keys]
 
 
+def recoil_env(f):
+    if f <= 1 or f >= 14:
+        return 0.0
+    if f <= 4:
+        return math.sin(((f - 1) / 3.0) * math.pi * 0.5)
+    t = 1.0 - (f - 4) / 10.0
+    return t * t
+
+
+def atk_off(f):
+    k = recoil_env(f)
+    return V((0.0, 0.09 * k, 0.04 * k))
+
+
+def atk_rot(f):
+    return ((1, 0, 0), -16.0 * recoil_env(f))
+
+
 CLIPS = {
-    'Ability': {   # Smoke grenade toss (L) while steadying rifle (R)
+    'Attack': {   # Snappy sniper rifle recoil kickback + muzzle lift + clean re-aim
+        'R': {'offset': atk_off, 'full': 0.03},
+        'L': {'offset': atk_off, 'full': 0.03},
+        'hand_R': 'world', 'hand_L': 'world',
+        'world_rot_R': atk_rot, 'world_rot_L': atk_rot,
+        'tw_max': 80, 'wrist_max': 52, 'hand_smooth': 1.0,
+    },
+    'Ability': {
         'L': path([(0, (0.12, -0.48, 1.26)), (7, (0.38, -0.18, 1.16)), (14, (0.46, -0.14, 1.24)),
                    (21, (0.34, -0.34, 1.66)), (28, (0.38, -0.24, 1.40)), (35, (0.46, -0.06, 1.54)),
                    (42, (0.50, -0.14, 1.70)), (49, (0.50, -0.32, 1.80)), (56, (0.50, -0.32, 1.80)),
@@ -41,7 +66,7 @@ CLIPS = {
         'hand_R': 'world', 'hand_L': 'world',
         'tw_max': 80, 'wrist_max': 48, 'hand_smooth': 2.0,
     },
-    'Idle': {   # widen L visor/salute check at f=72..96 so d >= 0.30 m
+    'Idle': {
         'L': path([(0, (0.23, -0.48, 1.22)), (60, (0.23, -0.48, 1.22)), (66, (0.36, -0.32, 1.38)),
                    (72, (0.44, -0.12, 1.56)), (84, (0.44, -0.04, 1.62)), (96, (0.44, -0.12, 1.56)),
                    (102, (0.36, -0.32, 1.38)), (108, (0.24, -0.47, 1.22)), (120, (0.23, -0.48, 1.22))], PL, PLH),

@@ -1,6 +1,5 @@
-# Nova (Digital hero): eliminates the 86 deg upper-arm twists across Combat, Attack, Ability, and Cheer by
-# capping shoulder roll (PSI_MAX=30), sharing forearm twist (tw_max=80), and clamping wrist bends (wrist_max=48)
-# while preserving her exact one-handed laser aim (LASER_TIPS.nova) and skyward signal.
+# Nova (Digital hero): preserves exact LASER_TIPS.nova aim on f=0..1 while adding a crisp laser pistol recoil kick
+# and muzzle flip in Attack (f=2..12) plus left balance-arm reaction.
 import math
 from mathutils import Vector as V
 
@@ -11,7 +10,6 @@ TW_MAX = 80
 PSI_MAX = 30
 PSI_RATE = 6
 
-# Shoulders: R (-0.295, 0.060, 1.360), L (+0.295, 0.060, 1.360), Lu=0.315, Lf=0.276 (tot=0.591)
 AIM_R = (-0.74, -0.24, 1.36)
 PR = V((-0.94, 0.14, 1.24))
 PRH = V((-1.00, 0.14, 1.66))
@@ -27,16 +25,30 @@ def combat_r(f, n=40):
     return V(AIM_R) + V((0, 0, 0.005 * math.sin(2 * math.pi * f / n))), PR
 
 
+def atk_rot(f):
+    if f <= 1 or f >= 14:
+        return ((1, 0, 0), 0.0)
+    if f <= 4:
+        return ((1, 0, 0), -22.0 * math.sin(((f - 1) / 3.0) * math.pi * 0.5))
+    t = 1.0 - (f - 4) / 10.0
+    return ((1, 0, 0), -22.0 * (t * t))
+
+
 CLIPS = {
     'Combat': {
         'R': combat_r,
         'hand_R': 'world', 'tw_max': 80, 'wrist_max': 48, 'hand_smooth': 1.5,
         'loop': True,
     },
-    'Attack': {
-        'R': path([(0, (-0.74, -0.24, 1.36)), (2, (-0.73, -0.22, 1.35)), (5, (-0.72, -0.20, 1.35)),
-                   (9, (-0.73, -0.22, 1.35)), (12, (-0.74, -0.23, 1.36)), (18, (-0.74, -0.24, 1.36))], PR, PRH),
-        'hand_R': 'world', 'tw_max': 80, 'wrist_max': 48, 'hand_smooth': 1.5,
+    'Attack': {   # Keeps exact LASER_TIPS.nova alignment at f=0..1, then snappy kickback & muzzle flip
+        'R': path([(0, AIM_R), (1, AIM_R),
+                   (3, (-0.66, -0.14, 1.44)), (6, (-0.68, -0.16, 1.42)),
+                   (10, (-0.72, -0.21, 1.38)), (14, AIM_R), (18, AIM_R)], PR, PRH),
+        'L': path([(0, (0.02, -0.31, 1.14)), (3, (0.10, -0.26, 1.18)),
+                   (9, (0.05, -0.29, 1.16)), (18, (0.02, -0.31, 1.14))], PL, PLH),
+        'hand_R': 'world', 'hand_L': 'world',
+        'world_rot_R': atk_rot,
+        'tw_max': 80, 'wrist_max': 54, 'hand_smooth': 1.2,
     },
     'Ability': {
         'R': path([(0, AIM_R), (7, (-0.42, -0.13, 1.00)), (14, (0.11, -0.21, 1.33)),
