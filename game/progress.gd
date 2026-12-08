@@ -28,7 +28,7 @@ const KEYBIND_LABELS := {
 }
 const DEFAULT_SETTINGS := {
 	"music": 0.7, "sfx": 1.0, "auto_start": true, "shake": true, "popups": true,
-	"glow": true, "ui_scale": 1.15, "gfx": -1, "place_mode": 0, "left_handed": false,
+	"glow": true, "ui_scale": 1.15, "gfx": -1, "place_mode": 2, "left_handed": false,
 }
 const GFX_NAMES := ["HIGH", "MEDIUM", "LOW"]
 const PLACE_MODES := ["TAP", "DRAG", "CONFIRM"]   # how towers are placed (Settings)
@@ -71,12 +71,15 @@ func _ready() -> void:
 	# Device-local settings from localStorage win for gfx/controls/ui_scale (game-rules.md section 2)
 	var ls_st = _ls_load(LS_SETTINGS_KEY)
 	if ls_st is Dictionary:
-		for k in ["gfx", "left_handed", "ui_scale", "place_mode", "keybinds"]:
+		for k in ["gfx", "left_handed", "ui_scale", "place_mode", "place_mode_v2", "keybinds"]:
 			if ls_st.has(k):
 				st[k] = ls_st[k]
 	for k in DEFAULT_SETTINGS:
 		if not st.has(k):
 			st[k] = DEFAULT_SETTINGS[k]
+	if not bool(st.get("place_mode_v2", false)):
+		st["place_mode"] = 2    # default tower placement to CONFIRM for new & existing profiles
+		st["place_mode_v2"] = true
 	if not (st.get("keybinds") is Dictionary):
 		st["keybinds"] = DEFAULT_KEYBINDS.duplicate()
 	else:

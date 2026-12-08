@@ -205,6 +205,62 @@ body {
 			<div id="status-notice"></div>
 		</div>
 
+		<script>
+// Track every AudioContext Godot creates and unlock audio on the first user gesture (desktop, Android, and iOS WKWebView).
+(function () {
+	const AC = window.AudioContext || window.webkitAudioContext;
+	if (!AC) return;
+	// Sandboxed iframes with opaque origin ("null") or insecure contexts block AudioWorklet.addModule(); signal Godot to use ScriptProcessor/Sample fallback directly.
+	if (window.origin === 'null' || !window.isSecureContext || !('audioWorklet' in AC.prototype)) {
+		window.__aotdNoWorklet = true;
+	}
+	const ctxs = [];
+	window.__aotdAudioCtxs = ctxs;
+	let notified = false;
+	const notifyUnlocked = () => {
+		if (notified) return;
+		notified = true;
+		try {
+			if (window.aotdAudioUnlocked) window.aotdAudioUnlocked();
+		} catch (e) {}
+	};
+	const unlockAll = () => {
+		for (const ctx of ctxs) {
+			try {
+				if (ctx.state !== 'running') {
+					const p = ctx.resume();
+					if (p && p.then) p.then(() => { if (ctx.state === 'running') notifyUnlocked(); }, () => {});
+				} else {
+					notifyUnlocked();
+				}
+				if (!ctx.__aotdSilenced) {
+					ctx.__aotdSilenced = true;
+					const b = ctx.createBuffer(1, 1, 22050);
+					const s = ctx.createBufferSource();
+					s.buffer = b;
+					s.connect(ctx.destination);
+					s.start(0);
+				}
+			} catch (e) {}
+		}
+	};
+	const WrappedAC = function (...args) {
+		const ctx = new AC(...args);
+		ctxs.push(ctx);
+		ctx.addEventListener('statechange', () => {
+			if (ctx.state === 'running') notifyUnlocked();
+		});
+		return ctx;
+	};
+	WrappedAC.prototype = AC.prototype;
+	Object.setPrototypeOf(WrappedAC, AC);
+	if (window.AudioContext) window.AudioContext = WrappedAC;
+	if (window.webkitAudioContext) window.webkitAudioContext = WrappedAC;
+	for (const ev of ['pointerdown', 'touchstart', 'touchend', 'mousedown', 'click', 'keydown']) {
+		window.addEventListener(ev, unlockAll, { capture: true, passive: true });
+	}
+}());
+		</script>
 		<script src="$GODOT_URL"></script>
 		<script>
 const GODOT_CONFIG = $GODOT_CONFIG;

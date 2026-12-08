@@ -162,6 +162,7 @@ func _ready() -> void:
 	Arcade.arcade_resumed.connect(_on_arcade_resumed)
 	Arcade.page_visibility_changed.connect(_on_page_visibility)
 	Arcade.graphics_context_lost.connect(_on_graphics_context_lost)
+	Arcade.audio_unlocked.connect(_on_audio_unlocked)
 	for a in OS.get_cmdline_user_args():
 		if a.begins_with("--map="):
 			Progress.current_map = a.trim_prefix("--map=")
@@ -15037,6 +15038,14 @@ func _on_graphics_context_lost() -> void:
 	if Progress.step_down_auto_gfx(true):
 		_apply_settings()
 		_toast("Graphics lowered to Low after display reset.", C_GOLD)
+
+
+func _on_audio_unlocked() -> void:
+	_apply_audio_levels()
+	if music != null and music.stream != null and not demo and not muted and not _vis_muted:
+		if not music.playing or music.get_playback_position() <= 0.01:
+			music.stop()
+			music.play()
 
 
 func _tick_auto_gfx(delta: float) -> void:

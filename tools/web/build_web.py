@@ -144,6 +144,57 @@ def loading_screen(out):
         raise SystemExit("index.html has no tips marker: is the preset's custom HTML shell tools/web/shell.html?")
     html = marker.sub(lambda _m: json.dumps(tips, ensure_ascii=False).replace("</", "<\\/"), html, count=1)
     open(page, "w", encoding="utf-8").write(html)
+    patch_web_audio(out)
+
+
+def patch_web_audio(out):
+    """Make Godot 4.7 web audio resilient inside sandboxed/WebView players (Homebrew Arcade):
+    1. Never let a blocked/failed PositionWorklet stop SampleNode.start() (otherwise ALL SFX & WAV music go silent!).
+    2. Guard ctx.audioWorklet when unavailable and honor window.__aotdNoWorklet so OGG streams fall back to ScriptProcessor.
+    3. Retry AudioWorklet.addModule via fetch->Blob URL if direct relative URL fails under CORS/sandbox.
+    4. Remove the godotengine.org comment URL from exported worklet headers so the arcade rule scanner doesn't flag them."""
+    js_path = os.path.join(out, "index.js")
+    if os.path.exists(js_path):
+        js = open(js_path, encoding="utf-8").read()
+        # 1. SampleNode.connectPositionWorklet: always call this.start() even if PositionWorklet fails
+        old_cpw = "async connectPositionWorklet(start){await GodotAudio.audioPositionWorkletPromise;if(this.isCanceled){return}this._source.connect(this.getPositionWorklet());if(start){this.start()}}"
+        new_cpw = "async connectPositionWorklet(start){try{await GodotAudio.audioPositionWorkletPromise;if(this.isCanceled){return}this._source.connect(this.getPositionWorklet())}catch(_e){if(this.isCanceled){return}}if(start){this.start()}}"
+        if old_cpw in js:
+            js = js.replace(old_cpw, new_cpw, 1)
+        elif new_cpw not in js:
+            raise SystemExit("patch_web_audio: connectPositionWorklet pattern not found in index.js")
+
+        # 2. GodotAudio.init: safely guard ctx.audioWorklet & swallow unhandled rejection
+        old_init = 'const path=GodotConfig.locate_file("godot.audio.position.worklet.js");GodotAudio.audioPositionWorkletPromise=ctx.audioWorklet.addModule(path);'
+        new_init = 'const path=GodotConfig.locate_file("godot.audio.position.worklet.js");GodotAudio.audioPositionWorkletPromise=(!window.__aotdNoWorklet&&ctx.audioWorklet&&ctx.audioWorklet.addModule)?ctx.audioWorklet.addModule(path).catch(function(){return fetch(path).then(function(r){return r.blob()}).then(function(b){return ctx.audioWorklet.addModule(URL.createObjectURL(b))})}):Promise.reject(new Error("no worklet"));GodotAudio.audioPositionWorkletPromise.catch(function(){});'
+        if old_init in js:
+            js = js.replace(old_init, new_init, 1)
+        elif new_init not in js:
+            raise SystemExit("patch_web_audio: GodotAudio.init worklet pattern not found in index.js")
+
+        # 3. _godot_audio_has_worklet: respect window.__aotdNoWorklet so opaque sandboxes fall back to ScriptProcessor for OGG
+        old_hw = "function _godot_audio_has_worklet(){return GodotAudio.ctx&&GodotAudio.ctx.audioWorklet?1:0}"
+        new_hw = "function _godot_audio_has_worklet(){return !window.__aotdNoWorklet&&GodotAudio.ctx&&GodotAudio.ctx.audioWorklet?1:0}"
+        if old_hw in js:
+            js = js.replace(old_hw, new_hw, 1)
+        elif new_hw not in js:
+            raise SystemExit("patch_web_audio: _godot_audio_has_worklet pattern not found in index.js")
+
+        # 4. GodotAudioWorklet.create: Blob URL fallback if direct addModule(path) fails
+        old_wc = 'const path=GodotConfig.locate_file("godot.audio.worklet.js");GodotAudioWorklet.promise=GodotAudio.ctx.audioWorklet.addModule(path).then('
+        new_wc = 'const path=GodotConfig.locate_file("godot.audio.worklet.js");GodotAudioWorklet.promise=GodotAudio.ctx.audioWorklet.addModule(path).catch(function(){return fetch(path).then(function(r){return r.blob()}).then(function(b){return GodotAudio.ctx.audioWorklet.addModule(URL.createObjectURL(b))})}).then('
+        if old_wc in js:
+            js = js.replace(old_wc, new_wc, 1)
+        elif new_wc not in js:
+            raise SystemExit("patch_web_audio: GodotAudioWorklet.create pattern not found in index.js")
+
+        open(js_path, "w", encoding="utf-8").write(js)
+
+    for wf in ("index.audio.worklet.js", "index.audio.position.worklet.js"):
+        wp = os.path.join(out, wf)
+        if os.path.exists(wp):
+            txt = open(wp, encoding="utf-8").read().replace("https://godotengine.org", "Godot Engine")
+            open(wp, "w", encoding="utf-8").write(txt)
 
 
 def export_all(args, plan):

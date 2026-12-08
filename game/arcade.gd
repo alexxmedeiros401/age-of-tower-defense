@@ -35,6 +35,7 @@ signal arcade_paused
 signal arcade_resumed
 signal page_visibility_changed(hidden: bool)
 signal graphics_context_lost
+signal audio_unlocked
 
 var on := false                 # running inside Homebrew Arcade (or a fake one, for tests)
 var test_build := false         # an arcade test build: Fizz spends succeed without charging
@@ -45,6 +46,7 @@ var _cb_pause
 var _cb_resume
 var _cb_vis
 var _cb_ctx_lost
+var _cb_audio_ok
 var _seq := 0
 var _owned: Array = []          # permanent items this player owns: the arcade's list, plus what was bought since
 var _last_score_ms := -2000     # rate-limit submitScore to at most once per second
@@ -62,8 +64,10 @@ func _ready() -> void:
 		var win := JavaScriptBridge.get_interface("window")
 		_cb_vis = JavaScriptBridge.create_callback(_on_js_vis)
 		_cb_ctx_lost = JavaScriptBridge.create_callback(_on_js_ctx_lost)
+		_cb_audio_ok = JavaScriptBridge.create_callback(_on_js_audio_ok)
 		win.aotdVisibilityChanged = _cb_vis
 		win.aotdContextLost = _cb_ctx_lost
+		win.aotdAudioUnlocked = _cb_audio_ok
 		on = bool(JavaScriptBridge.eval("!!(window.homebrew && typeof window.homebrew.spendFizz === 'function')", true))
 		if on:
 			test_build = bool(JavaScriptBridge.eval("!!window.homebrew.testBuild", true))
@@ -112,6 +116,10 @@ func _on_js_vis(args: Array) -> void:
 
 func _on_js_ctx_lost(_args: Array) -> void:
 	graphics_context_lost.emit()
+
+
+func _on_js_audio_ok(_args: Array) -> void:
+	audio_unlocked.emit()
 
 
 func _fetch_purchases_async() -> void:
