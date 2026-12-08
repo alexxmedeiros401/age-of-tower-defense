@@ -10580,7 +10580,7 @@ func _unhandled_input(event: InputEvent) -> void:
 			_on_hero_button()
 		elif kc == Progress.keybind("speed"):
 			_sfx("click", -6.0)
-			speed = 1 if speed == 3 else speed + 1
+			speed = 2 if speed == 1 else 1
 			if btn_speed != null:
 				btn_speed.text = "%dx" % speed
 		else:
@@ -11323,7 +11323,7 @@ func _build_hud() -> void:
 	btn_speed.custom_minimum_size = Vector2(100, 58)
 	btn_speed.pressed.connect(func():
 		_sfx("click", -6.0)
-		speed = 1 if speed == 3 else speed + 1
+		speed = 2 if speed == 1 else 1
 		btn_speed.text = "%dx" % speed)
 	small.add_child(btn_speed)
 	btn_auto = _button("", Color(0.32, 0.3, 0.36), 18)
@@ -15125,7 +15125,7 @@ func _refresh_key_hints() -> void:
 	if btn_start != null:
 		btn_start.tooltip_text = "Start next wave [%s]" % Progress.keybind_label("start_wave")
 	if btn_speed != null:
-		btn_speed.tooltip_text = "Cycle game speed 1x-3x [%s]" % Progress.keybind_label("speed")
+		btn_speed.tooltip_text = "Toggle game speed 1x/2x [%s]" % Progress.keybind_label("speed")
 	if btn_hero != null:
 		btn_hero.tooltip_text = "Hero ability [%s]" % Progress.keybind_label("hero_ability")
 	if sim != null:

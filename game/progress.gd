@@ -19,7 +19,7 @@ const KEYBIND_ORDER := ["start_wave", "hero_ability", "speed", "tower_1", "tower
 const KEYBIND_LABELS := {
 	"start_wave": "Start wave",
 	"hero_ability": "Hero ability",
-	"speed": "Game speed (1x-3x)",
+	"speed": "Game speed (1x/2x)",
 	"tower_1": "Tower 1",
 	"tower_2": "Tower 2",
 	"tower_3": "Tower 3",
