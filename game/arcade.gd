@@ -31,13 +31,23 @@ const SHARD_PACKS := [
 const HERO_FIZZ_PER_SHARD := 0.75
 
 signal _done(token: int, result: Dictionary)
+signal arcade_paused
+signal arcade_resumed
+signal page_visibility_changed(hidden: bool)
+signal graphics_context_lost
 
 var on := false                 # running inside Homebrew Arcade (or a fake one, for tests)
 var test_build := false         # an arcade test build: Fizz spends succeed without charging
 var _fake := ""                 # "" = the real bridge; else "ok" or the reason every purchase fails with
-var _cb                         # the JavaScript callback the bridge answers through (kept so it isn't collected)
+var _cb                         # JavaScript callbacks kept alive so GC never collects them
+var _cb_owned
+var _cb_pause
+var _cb_resume
+var _cb_vis
+var _cb_ctx_lost
 var _seq := 0
 var _owned: Array = []          # permanent items this player owns: the arcade's list, plus what was bought since
+var _last_score_ms := -2000     # rate-limit submitScore to at most once per second
 
 
 func _ready() -> void:
@@ -49,14 +59,132 @@ func _ready() -> void:
 			on = true
 			test_build = true
 	if _fake == "" and OS.has_feature("web"):
+		var win := JavaScriptBridge.get_interface("window")
+		_cb_vis = JavaScriptBridge.create_callback(_on_js_vis)
+		_cb_ctx_lost = JavaScriptBridge.create_callback(_on_js_ctx_lost)
+		win.aotdVisibilityChanged = _cb_vis
+		win.aotdContextLost = _cb_ctx_lost
 		on = bool(JavaScriptBridge.eval("!!(window.homebrew && typeof window.homebrew.spendFizz === 'function')", true))
 		if on:
 			test_build = bool(JavaScriptBridge.eval("!!window.homebrew.testBuild", true))
 			_cb = JavaScriptBridge.create_callback(_on_js)
-			JavaScriptBridge.get_interface("window").aotdFizzDone = _cb
+			_cb_owned = JavaScriptBridge.create_callback(_on_js_owned)
+			_cb_pause = JavaScriptBridge.create_callback(_on_js_pause)
+			_cb_resume = JavaScriptBridge.create_callback(_on_js_resume)
+			win.aotdFizzDone = _cb
+			win.aotdOwnedDone = _cb_owned
+			win.aotdArcadePause = _cb_pause
+			win.aotdArcadeResume = _cb_resume
+			# Subscribe to Homebrew menu open/close pause events (section 3)
+			JavaScriptBridge.eval("(function(){try{if(window.homebrew&&typeof window.homebrew.on==='function'){window.homebrew.on('pause',function(){window.aotdArcadePause();});window.homebrew.on('resume',function(){window.aotdArcadeResume();});}}catch(e){}})();", true)
 	if on:
 		_owned = purchases()
 		restore()
+		_fetch_purchases_async()
+		set_menu_corner("bottom-right" if bool(Progress.setting("left_handed")) else "bottom-left")
+
+
+func _on_js_owned(args: Array) -> void:
+	var parsed = JSON.parse_string(str(args[0])) if args.size() > 0 else null
+	if parsed is Array:
+		var added := false
+		for id in parsed:
+			var s := str(id)
+			if s != "" and not s in _owned:
+				_owned.append(s)
+				added = true
+		if added:
+			restore()
+
+
+func _on_js_pause(_args: Array) -> void:
+	arcade_paused.emit()
+
+
+func _on_js_resume(_args: Array) -> void:
+	arcade_resumed.emit()
+
+
+func _on_js_vis(args: Array) -> void:
+	var hidden := bool(args[0]) if args.size() > 0 else false
+	page_visibility_changed.emit(hidden)
+
+
+func _on_js_ctx_lost(_args: Array) -> void:
+	graphics_context_lost.emit()
+
+
+func _fetch_purchases_async() -> void:
+	if _fake != "" or not on or not OS.has_feature("web"):
+		return
+	JavaScriptBridge.eval("(function(){try{if(window.homebrew&&typeof window.homebrew.purchases==='function'){Promise.resolve(window.homebrew.purchases()).then(function(list){window.aotdOwnedDone(JSON.stringify(Array.isArray(list)?list:[]));},function(){});}}catch(e){}})();", true)
+
+
+## Tells Homebrew Arcade which empty corner holds its potion menu button ('top-left' | 'top-right' | 'bottom-left' | 'bottom-right').
+func set_menu_corner(corner: String) -> void:
+	if _fake != "" or not OS.has_feature("web"):
+		return
+	JavaScriptBridge.eval("(function(){try{if(window.homebrew&&window.homebrew.menu&&typeof window.homebrew.menu.setCorner==='function'){window.homebrew.menu.setCorner(%s);}}catch(e){}})();" % JSON.stringify(corner), true)
+
+
+## Posts a score to the Homebrew Arcade leaderboard (at most once per second).
+func submit_score(score: int) -> void:
+	if score <= 0:
+		return
+	var now := Time.get_ticks_msec()
+	if now - _last_score_ms < 1100:
+		return
+	_last_score_ms = now
+	if _fake != "" or not OS.has_feature("web"):
+		return
+	JavaScriptBridge.eval("(function(){try{if(window.homebrew&&typeof window.homebrew.submitScore==='function'){window.homebrew.submitScore(%d);}}catch(e){}})();" % score, true)
+
+
+## Returns 'high', 'medium', or 'low' from homebrew.graphicsTier, falling back to browser hardware hints (section 2).
+func graphics_tier() -> String:
+	if not OS.has_feature("web"):
+		return ""
+	var t := str(JavaScriptBridge.eval("(function(){try{var h=window.homebrew&&window.homebrew.graphicsTier;if(h==='high'||h==='medium'||h==='low')return h;var m=navigator.deviceMemory,c=navigator.hardwareConcurrency;if((m&&m<=3)||(c&&c<=4))return 'low';if(m>=8&&c>=8)return 'high';return 'medium';}catch(e){return 'medium';}})()", true))
+	return t if t in ["high", "medium", "low"] else "medium"
+
+
+## True when the player can watch a 150-Fizz reward ad right now (section 3 & 4).
+func ads_available() -> bool:
+	if _fake != "":
+		return true
+	if not on or not OS.has_feature("web"):
+		return false
+	return bool(JavaScriptBridge.eval("(function(){try{return !!(window.homebrew&&window.homebrew.adsAvailable&&typeof window.homebrew.watchAd==='function');}catch(e){return false;}})()", true))
+
+
+## Reports that a Watch ad button for `item` appeared on screen (safe to call repeatedly; arcade throttles to 30s).
+func ad_shown(item: String) -> void:
+	if _fake != "" or not on or not OS.has_feature("web"):
+		return
+	JavaScriptBridge.eval("(function(){try{if(window.homebrew&&typeof window.homebrew.adShown==='function'){window.homebrew.adShown(%s);}}catch(e){}})();" % JSON.stringify(item), true)
+
+
+## Plays a reward ad that pays 150 Fizz for `item`. Returns {ok} or {ok: false, reason}.
+func watch_ad(item: String, id := "") -> Dictionary:
+	if not ads_available():
+		return {"ok": false, "reason": "unavailable"}
+	if _fake != "":
+		await get_tree().create_timer(0.3).timeout
+		return {"ok": true} if _fake == "ok" else {"ok": false, "reason": _fake}
+	_seq += 1
+	var token := _seq
+	var opts := ("{id:%s,permanent:true}" % JSON.stringify(id)) if id != "" else "undefined"
+	var fail := "window.aotdFizzDone(t,JSON.stringify({ok:false,reason:'error'}));"
+	JavaScriptBridge.eval("(function(){var t=%d;try{window.homebrew.watchAd(%s,%s).then(function(r){window.aotdFizzDone(t,JSON.stringify(r||{}));},function(){%s});}catch(e){%s}})();"
+		% [token, JSON.stringify(item), opts, fail, fail], true)
+	while true:
+		var res: Array = await _done
+		if int(res[0]) == token:
+			var r: Dictionary = res[1]
+			if id != "" and (bool(r.get("ok", false)) or str(r.get("reason", "")) == "owned") and not id in _owned:
+				_owned.append(id)
+			return r
+	return {"ok": false, "reason": "error"}
 
 
 ## The arcade's own Fizz flask picture when it hands one over (window.homebrew.fizzIcon, as an image data: address);
@@ -122,14 +250,20 @@ func _ask(amount: int, item: String, id: String) -> Dictionary:
 
 ## Does the player own this permanent item? The arcade's own record decides, never the save.
 func owns(id: String) -> bool:
-	return id in _owned
+	if id in _owned:
+		return true
+	if _fake == "" and on and OS.has_feature("web"):
+		if bool(JavaScriptBridge.eval("(function(){try{return !!(window.homebrew&&typeof window.homebrew.owns==='function'&&window.homebrew.owns(%s));}catch(e){return false;}})()" % JSON.stringify(id), true)):
+			_owned.append(id)
+			return true
+	return false
 
 
-## Ids of the permanent items the arcade says this player owns in this game.
+## Ids of the permanent items the arcade says this player owns in this game (synchronous path; async Promise handled in _fetch_purchases_async).
 func purchases() -> Array:
 	if _fake != "" or not on:
 		return []
-	var parsed = JSON.parse_string(str(JavaScriptBridge.eval("(function(){try{return JSON.stringify(window.homebrew.purchases());}catch(e){return '[]';}})()", true)))
+	var parsed = JSON.parse_string(str(JavaScriptBridge.eval("(function(){try{var p=window.homebrew.purchases();return Array.isArray(p)?JSON.stringify(p):'[]';}catch(e){return '[]';}})()", true)))
 	return parsed if parsed is Array else []
 
 

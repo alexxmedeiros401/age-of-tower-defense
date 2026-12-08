@@ -294,6 +294,27 @@ const AOTD_TIPS = /*AOTD_TIPS*/[]/*END_AOTD_TIPS*/;
 	// The game's own loading screen calls this when it is on screen, so the player never sees the gap between the two.
 	window.aotdLoadingShown = hideOverlay;
 
+	// Pause and mute when the page is hidden, and notify Godot if WebGL loses its context (game-rules.md section 2).
+	document.addEventListener('visibilitychange', () => {
+		try {
+			if (window.aotdVisibilityChanged) window.aotdVisibilityChanged(document.hidden);
+		} catch (e) {}
+	});
+	const canvasEl = document.getElementById('canvas');
+	if (canvasEl) {
+		canvasEl.addEventListener('webglcontextlost', (ev) => {
+			ev.preventDefault();
+			try {
+				if (window.aotdContextLost) window.aotdContextLost();
+			} catch (e) {}
+		}, false);
+		canvasEl.addEventListener('webglcontextrestored', () => {
+			try {
+				if (window.aotdContextLost) window.aotdContextLost();
+			} catch (e) {}
+		}, false);
+	}
+
 	const missing = Engine.getMissingFeatures({
 		threads: GODOT_THREADS_ENABLED,
 	});

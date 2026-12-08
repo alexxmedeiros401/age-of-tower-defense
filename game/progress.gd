@@ -3,8 +3,34 @@
 extends Node
 
 const SAVE_PATH := "user://save.json"
-const DEFAULT_SETTINGS := {"music": 0.7, "sfx": 1.0, "auto_start": true, "shake": true, "popups": true, "glow": true, "ui_scale": 1.15, "gfx": -1, "place_mode": 0}
-const GFX_NAMES := ["FULL", "SAFE", "MINIMAL"]
+const LS_SAVE_KEY := "aotd_save"
+const LS_SETTINGS_KEY := "aotd_settings"
+const DEFAULT_KEYBINDS := {
+	"start_wave": KEY_SPACE,
+	"hero_ability": KEY_Q,
+	"speed": KEY_F,
+	"tower_1": KEY_1,
+	"tower_2": KEY_2,
+	"tower_3": KEY_3,
+	"tower_4": KEY_4,
+	"pause": KEY_P,
+}
+const KEYBIND_ORDER := ["start_wave", "hero_ability", "speed", "tower_1", "tower_2", "tower_3", "tower_4", "pause"]
+const KEYBIND_LABELS := {
+	"start_wave": "Start wave",
+	"hero_ability": "Hero ability",
+	"speed": "Game speed (1x-3x)",
+	"tower_1": "Tower 1",
+	"tower_2": "Tower 2",
+	"tower_3": "Tower 3",
+	"tower_4": "Tower 4",
+	"pause": "Pause",
+}
+const DEFAULT_SETTINGS := {
+	"music": 0.7, "sfx": 1.0, "auto_start": true, "shake": true, "popups": true,
+	"glow": true, "ui_scale": 1.15, "gfx": -1, "place_mode": 0, "left_handed": false,
+}
+const GFX_NAMES := ["HIGH", "MEDIUM", "LOW"]
 const PLACE_MODES := ["TAP", "DRAG", "CONFIRM"]   # how towers are placed (Settings)
 const UI_SCALES := [1.0, 1.15, 1.3]
 
@@ -14,7 +40,7 @@ var open_legacy := false    # jump straight to the Legacy tree on the next load
 var fx_cache := {}             # game.gd's attack-effect meshes, materials and textures, kept across scene reloads
 var sound_cache := {}          # game.gd's sounds and music, loaded once per run (see game.gd _sound)
 var data := {"unlocked": ["mammoth_valley"], "stars": {}, "hero": "ugo", "tab": "", "legacy_xp": 0, "perks": {},
-	"settings": DEFAULT_SETTINGS.duplicate(), "cleared": [], "timeline": 1}
+	"settings": DEFAULT_SETTINGS.duplicate(true), "cleared": [], "timeline": 1}
 var legacy: Dictionary = {}       # data/legacy.json
 var workshop: Dictionary = {}     # data/workshop.json (Scrap + tower unlocks, per era)
 var _towers: Dictionary = {}      # data/towers.json
@@ -33,6 +59,7 @@ func _ready() -> void:
 	if FileAccess.file_exists(SAVE_PATH):
 		var f := FileAccess.open(SAVE_PATH, FileAccess.READ)
 		d = JSON.parse_string(f.get_as_text())
+	d = _newer_of(d if d is Dictionary else null, _ls_load(LS_SAVE_KEY))
 	d = _newer_of(d if d is Dictionary else null, _cloud_load())
 	if d is Dictionary:
 		if d.has("evo_xp") and not d.has("legacy_xp"):   # v0.5.0 called it Evolution
@@ -41,9 +68,22 @@ func _ready() -> void:
 		had_legacy = d.has("legacy_xp")
 		data.merge(d, true)
 	var st: Dictionary = data.settings
+	# Device-local settings from localStorage win for gfx/controls/ui_scale (game-rules.md section 2)
+	var ls_st = _ls_load(LS_SETTINGS_KEY)
+	if ls_st is Dictionary:
+		for k in ["gfx", "left_handed", "ui_scale", "place_mode", "keybinds"]:
+			if ls_st.has(k):
+				st[k] = ls_st[k]
 	for k in DEFAULT_SETTINGS:
 		if not st.has(k):
 			st[k] = DEFAULT_SETTINGS[k]
+	if not (st.get("keybinds") is Dictionary):
+		st["keybinds"] = DEFAULT_KEYBINDS.duplicate()
+	else:
+		var kb: Dictionary = st["keybinds"]
+		for k in DEFAULT_KEYBINDS:
+			if not kb.has(k):
+				kb[k] = DEFAULT_KEYBINDS[k]
 	if not had_legacy:
 		_migrate_old_save()
 	if not data.has("towers"):
@@ -93,7 +133,26 @@ func save() -> void:
 	var f := FileAccess.open(SAVE_PATH, FileAccess.WRITE)
 	if f != null:
 		f.store_string(JSON.stringify(data))
+	_ls_save(LS_SAVE_KEY, data)
+	_ls_save(LS_SETTINGS_KEY, data.get("settings", {}))
 	_cloud_save()
+
+
+func _ls_load(key: String):
+	if not OS.has_feature("web"):
+		return null
+	var s := str(JavaScriptBridge.eval("(function(){try{return window.localStorage.getItem(%s)||'';}catch(e){return '';}})()" % JSON.stringify(key), true))
+	var d = JSON.parse_string(s) if s != "" else null
+	return d if d is Dictionary else null
+
+
+func _ls_save(key: String, payload: Dictionary) -> void:
+	if not OS.has_feature("web"):
+		return
+	var copy: Dictionary = payload.duplicate(true)
+	for k in DEVICE_ONLY:
+		copy.erase(k)
+	JavaScriptBridge.eval("(function(){try{window.localStorage.setItem(%s,%s);}catch(e){}})();" % [JSON.stringify(key), JSON.stringify(JSON.stringify(copy))], true)
 
 
 # ---------------------------------------------------------------- the arcade's account save
@@ -209,17 +268,39 @@ func _notification(what: int) -> void:
 		mark_boot_ok()
 
 
-## 0 = full, 1 = safe (no MSAA / glow / shadows), 2 = minimal (also lighter effects, still menu).
-## -1 in the save means "auto": safe on PowerVR GPUs, full elsewhere.
-var _auto_gfx := -1                  # the Auto level, worked out once from the GPU (it's asked for many times a frame)
+## 0 = High, 1 = Medium (no MSAA / glow / shadows), 2 = Low (lighter effects & particles).
+## -1 in the save means "Auto": reads homebrew.graphicsTier -> browser hints -> PowerVR check, and may step down if slow.
+var _auto_gfx := -1                  # cached Auto tier (never steps up during a session)
 func gfx_level() -> int:
 	var g := int(data.settings.get("gfx", -1))
 	if g >= 0:
 		return clampi(g, 0, 2)
 	if _auto_gfx < 0:
-		var gpu := (RenderingServer.get_video_adapter_vendor() + " " + RenderingServer.get_video_adapter_name()).to_lower()
-		_auto_gfx = 1 if ("powervr" in gpu or "imagination" in gpu or "img " in gpu) else 0
+		var tier := Arcade.graphics_tier() if has_node("/root/Arcade") else ""
+		if tier == "high":
+			_auto_gfx = 0
+		elif tier == "medium":
+			_auto_gfx = 1
+		elif tier == "low":
+			_auto_gfx = 2
+		else:
+			var gpu := (RenderingServer.get_video_adapter_vendor() + " " + RenderingServer.get_video_adapter_name()).to_lower()
+			_auto_gfx = 1 if ("powervr" in gpu or "imagination" in gpu or "img " in gpu) else 0
 	return _auto_gfx
+
+
+## Step Auto graphics down one level (High -> Medium -> Low), or straight to Low on webglcontextlost. Never steps up.
+func step_down_auto_gfx(force_low := false) -> bool:
+	var cur := gfx_level()
+	var nxt := 2 if force_low else mini(2, cur + 1)
+	if nxt <= cur:
+		return false
+	if int(data.settings.get("gfx", -1)) < 0:
+		_auto_gfx = nxt
+	else:
+		data.settings.gfx = nxt
+		save()
+	return true
 
 
 # ---------------------------------------------------------------- test reset
@@ -411,6 +492,42 @@ func setting(key: String):
 
 func set_setting(key: String, value) -> void:
 	data.settings[key] = value
+	save()
+
+
+func keybind(action: String) -> int:
+	var kb = data.settings.get("keybinds", null)
+	if kb is Dictionary and kb.has(action):
+		return int(kb[action])
+	return int(DEFAULT_KEYBINDS.get(action, KEY_NONE))
+
+
+## Rebinds `action` to `keycode`. If another action already uses `keycode`, the two swap keys (game-rules.md section 2).
+func set_keybind(action: String, keycode: int) -> void:
+	if not (data.settings.get("keybinds") is Dictionary):
+		data.settings["keybinds"] = DEFAULT_KEYBINDS.duplicate()
+	var kb: Dictionary = data.settings["keybinds"]
+	var old_key := keybind(action)
+	for other in KEYBIND_ORDER:
+		if other != action and int(kb.get(other, DEFAULT_KEYBINDS[other])) == keycode:
+			kb[other] = old_key
+	kb[action] = keycode
+	save()
+
+
+func keybind_label(action: String) -> String:
+	var kc := keybind(action)
+	if kc == KEY_SPACE:
+		return "Space"
+	var s := OS.get_keycode_string(kc)
+	return s if s != "" else "?"
+
+
+func reset_controls() -> void:
+	data.settings["keybinds"] = DEFAULT_KEYBINDS.duplicate()
+	data.settings["left_handed"] = false
+	data.settings["ui_scale"] = DEFAULT_SETTINGS["ui_scale"]
+	data.settings["place_mode"] = DEFAULT_SETTINGS["place_mode"]
 	save()
 
 

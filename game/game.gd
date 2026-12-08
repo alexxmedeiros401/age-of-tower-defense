@@ -146,8 +146,22 @@ var map_order: Array = []
 var theme: Dictionary
 
 
+var _sun_light: DirectionalLight3D = null
+var _arcade_paused := false          # match was paused by Homebrew menu or page visibility
+var _vis_muted := false
+var _fps_elapsed := 0.0
+var _fps_frames := 0
+var _fps_done := false
+var _rebind_action := ""             # non-empty while Settings > Controls is listening for a new key
+var _rebind_btns := {}               # action -> Button in open Settings panel
+
+
 func _ready() -> void:
 	get_tree().node_added.connect(_no_scrollbar)
+	Arcade.arcade_paused.connect(_on_arcade_paused)
+	Arcade.arcade_resumed.connect(_on_arcade_resumed)
+	Arcade.page_visibility_changed.connect(_on_page_visibility)
+	Arcade.graphics_context_lost.connect(_on_graphics_context_lost)
 	for a in OS.get_cmdline_user_args():
 		if a.begins_with("--map="):
 			Progress.current_map = a.trim_prefix("--map=")
@@ -381,6 +395,7 @@ func _build_world() -> void:
 	add_child(we)
 
 	var sun := DirectionalLight3D.new()
+	_sun_light = sun
 	sun.rotation_degrees = Vector3(-50, -40, 0)
 	sun.light_color = theme.sun
 	sun.light_energy = theme.sun_e
@@ -579,7 +594,8 @@ func _frame_camera() -> void:
 	var need_h := 18.6 * sin(deg_to_rad(PITCH)) + 2.6
 	cam.size = maxf(need_h, need_w / (aspect * (1.0 - side_frac)))
 	var view_w := cam.size * aspect
-	var target := Vector3(view_w * side_frac * 0.5 + 1.1, 0, 0.6)
+	var side_sign := -1.0 if bool(Progress.setting("left_handed")) else 1.0
+	var target := Vector3(view_w * side_frac * 0.5 * side_sign + 1.1, 0, 0.6)
 	if attract:
 		target.x = -view_w * side_frac * 0.5 + 1.1
 	var back := Vector3(0, sin(deg_to_rad(PITCH)), cos(deg_to_rad(PITCH))) * 60.0
@@ -5212,6 +5228,7 @@ func _process(delta: float) -> void:
 		_update_hud(0.0)
 		_hq_anim_freeze()
 		return
+	_tick_auto_gfx(delta)
 	_auto_start(delta)
 	_attract_tick()
 	if (started or attract) and sim.state != "lost":
@@ -5654,6 +5671,8 @@ func _handle_events() -> void:
 				waves_cleared += 1
 				_toast("Wave %d cleared!  +%d gold" % [ev.wave, ev.bonus], C_COIN)
 				_sfx("coin", -4.0, 0.0)
+				if sim.endless and not demo and not test_mode:
+					Arcade.submit_score(_match_score(true))
 			"victory":
 				if not attract:
 					_show_overlay(true)
@@ -10492,9 +10511,12 @@ func _notification(what: int) -> void:
 
 
 func _unhandled_input(event: InputEvent) -> void:
+	if _rebind_action != "":
+		return
 	if not started:
 		return
-	if event is InputEventKey and event.pressed and not event.echo and event.keycode in [KEY_ESCAPE, KEY_P]:
+	var pause_k := Progress.keybind("pause")
+	if event is InputEventKey and event.pressed and not event.echo and (event.keycode == KEY_ESCAPE or event.keycode == pause_k):
 		if paused:
 			if settings_panel.visible:
 				settings_panel.visible = false
@@ -10548,17 +10570,23 @@ func _unhandled_input(event: InputEvent) -> void:
 			_sfx("click", -6.0)
 		else:
 			_deselect()
-	elif event is InputEventKey and event.pressed:
+	elif event is InputEventKey and event.pressed and not event.echo:
 		var types := sim.tower_types()
-		match event.keycode:
-			KEY_SPACE:
-				_on_start_pressed()
-			KEY_Q:
-				_on_hero_button()
-			KEY_1, KEY_2, KEY_3, KEY_4:
-				var i: int = event.keycode - KEY_1
-				if i < types.size():
+		var kc: int = (event as InputEventKey).keycode
+		if kc == Progress.keybind("start_wave"):
+			_on_start_pressed()
+		elif kc == Progress.keybind("hero_ability"):
+			_on_hero_button()
+		elif kc == Progress.keybind("speed"):
+			_sfx("click", -6.0)
+			speed = 1 if speed == 3 else speed + 1
+			if btn_speed != null:
+				btn_speed.text = "%dx" % speed
+		else:
+			for i in mini(4, types.size()):
+				if kc == Progress.keybind("tower_%d" % (i + 1)):
 					_begin_placing(types[i])
+					break
 
 
 ## Workshop tech: every unlocked tower of this era makes all towers hit harder.
@@ -10838,8 +10866,11 @@ func _confirm_bar_tick() -> void:
 	var vp := get_viewport().get_visible_rect().size
 	var sz := _pc_bar.get_combined_minimum_size()
 	var side_w := hud_side.get_global_rect().size.x if hud_side != null else 0.0
+	var left_h := bool(Progress.setting("left_handed"))
+	var min_x := (side_w + 8.0) if left_h else 8.0
+	var max_x := (vp.x - sz.x - 8.0) if left_h else (vp.x - side_w - sz.x - 8.0)
 	_pc_bar.size = sz
-	_pc_bar.global_position = Vector2(clampf(sp.x - sz.x * 0.5, 8.0, vp.x - side_w - sz.x - 8.0), clampf(sp.y - sz.y - 30.0, 90.0, vp.y - sz.y - 8.0))
+	_pc_bar.global_position = Vector2(clampf(sp.x - sz.x * 0.5, min_x, maxf(min_x, max_x)), clampf(sp.y - sz.y - 30.0, 90.0, vp.y - sz.y - 8.0))
 
 
 func _select(id: int) -> void:
@@ -11946,7 +11977,7 @@ func _build_main_menu(root: Control) -> void:
 	var ver := _label("v%s" % str(ProjectSettings.get_setting("application/config/version", "")), 16, Color(0.62, 0.67, 0.75), 4)
 	ver.anchor_top = 1.0
 	ver.anchor_bottom = 1.0
-	ver.offset_left = 16
+	ver.offset_left = 116
 	ver.offset_top = -34
 	title_screen.add_child(ver)
 
@@ -13923,6 +13954,13 @@ func _update_hud(delta: float) -> void:
 		banner.modulate.a = 0.0
 
 
+func _match_score(won: bool) -> int:
+	var m_idx := maxi(0, map_order.find(map_id))
+	var tl := maxi(0, Progress.timeline() - 1)
+	var base := tl * 20000 + (m_idx + 1) * 1000 + maxi(waves_cleared, sim.wave) * 200 + maxi(0, sim.lives) * 10
+	return base + (1000 if won else 0)
+
+
 func _show_overlay(won: bool) -> void:
 	_cancel_placing()
 	var earned := 0
@@ -13943,6 +13981,8 @@ func _show_overlay(won: bool) -> void:
 				Progress.save()
 	else:
 		_sfx("defeat")
+	if not demo and not test_mode:
+		Arcade.submit_score(_match_score(won))
 	var rewards := _award(won)
 	results_pages = [func(box: VBoxContainer): _results_summary_page(box, won, earned)]
 	for r in rewards:
@@ -14147,7 +14187,7 @@ func _results_actions_page(box: VBoxContainer, won: bool, newly: String) -> void
 			overlay.visible = false
 			_banner("ENDLESS", Color(0.85, 0.6, 1))
 			_toast("How long can you hold out?", Color(0.85, 0.6, 1)))
-	add.call("MAIN MENU", Color(0.24, 0.3, 0.44), func():
+	add.call("HOME", Color(0.24, 0.3, 0.44), func():
 		Progress.current_map = ""
 		Progress.open_map_select = false
 		Packs.travel())
@@ -14951,7 +14991,7 @@ func _build_pause_menu(root: Control) -> void:
 			_award(false)
 			Progress.current_map = map_id
 			Packs.travel()],
-		["QUIT TO MAIN MENU", Color(0.55, 0.26, 0.18), func():
+		["QUIT TO HOME", Color(0.55, 0.26, 0.18), func():
 			_award(false)
 			Progress.current_map = ""
 			Progress.open_map_select = false
@@ -14972,14 +15012,128 @@ func _build_pause_menu(root: Control) -> void:
 	pause_menu.visible = false
 
 
-func _apply_settings() -> void:
+func _on_arcade_paused() -> void:
+	if started and overlay != null and not overlay.visible and not paused and not demo:
+		_arcade_paused = true
+		_set_paused(true)
+
+
+func _on_arcade_resumed() -> void:
+	if _arcade_paused and paused:
+		_arcade_paused = false
+		if settings_panel == null or not settings_panel.visible:
+			_set_paused(false)
+
+
+func _on_page_visibility(hidden: bool) -> void:
+	_vis_muted = hidden
+	_apply_audio_levels()
+	if hidden and started and overlay != null and not overlay.visible and not paused and not demo:
+		_arcade_paused = true
+		_set_paused(true)
+
+
+func _on_graphics_context_lost() -> void:
+	if Progress.step_down_auto_gfx(true):
+		_apply_settings()
+		_toast("Graphics lowered to Low after display reset.", C_GOLD)
+
+
+func _tick_auto_gfx(delta: float) -> void:
+	if _fps_done or not started or demo or test_mode or int(Progress.setting("gfx")) >= 0:
+		return
+	if Progress.gfx_level() >= 2:
+		_fps_done = true
+		return
+	_fps_elapsed += delta
+	_fps_frames += 1
+	if _fps_elapsed >= 5.0:
+		var avg_fps := float(_fps_frames) / maxf(_fps_elapsed, 0.1)
+		_fps_elapsed = 0.0
+		_fps_frames = 0
+		if avg_fps < 45.0:
+			if Progress.step_down_auto_gfx(false):
+				_apply_settings()
+			if Progress.gfx_level() >= 2:
+				_fps_done = true
+		else:
+			_fps_done = true
+
+
+func _apply_audio_levels() -> void:
 	for pair in [["Music", "music"], ["SFX", "sfx"]]:
 		var i := _bus(pair[0])
 		var v := float(Progress.setting(pair[1]))
-		AudioServer.set_bus_mute(i, v <= 0.01)
+		AudioServer.set_bus_mute(i, _vis_muted or v <= 0.01)
 		AudioServer.set_bus_volume_db(i, linear_to_db(maxf(v, 0.01)))
+
+
+func _apply_hud_handedness() -> void:
+	var left_h := bool(Progress.setting("left_handed"))
+	Arcade.set_menu_corner("bottom-right" if left_h else "bottom-left")
+	if hud_side != null:
+		if left_h:
+			hud_side.anchor_left = 0.0
+			hud_side.anchor_right = 0.0
+			hud_side.offset_left = 0.0
+			hud_side.offset_right = SIDEBAR_W
+		else:
+			hud_side.anchor_left = 1.0
+			hud_side.anchor_right = 1.0
+			hud_side.offset_left = -SIDEBAR_W
+			hud_side.offset_right = 0.0
+	if hud_top != null:
+		if left_h:
+			hud_top.anchor_left = 0.0
+			hud_top.anchor_right = 0.0
+			hud_top.position = Vector2(SIDEBAR_W + 20.0, 16.0)
+		else:
+			hud_top.anchor_left = 0.0
+			hud_top.anchor_right = 0.0
+			hud_top.position = Vector2(20.0, 16.0)
+	if btn_pause != null:
+		btn_pause.anchor_left = 1.0
+		btn_pause.anchor_right = 1.0
+		if left_h:
+			btn_pause.offset_left = -108.0
+			btn_pause.offset_right = -20.0
+		else:
+			btn_pause.offset_left = -SIDEBAR_W - 108.0
+			btn_pause.offset_right = -SIDEBAR_W - 20.0
+	if toast != null:
+		toast.offset_left = SIDEBAR_W if left_h else 0.0
+		toast.offset_right = 0.0 if left_h else -SIDEBAR_W
+	if banner != null:
+		banner.offset_left = SIDEBAR_W if left_h else 0.0
+		banner.offset_right = 0.0 if left_h else -SIDEBAR_W
+	if cam != null:
+		_frame_camera()
+
+
+func _refresh_key_hints() -> void:
+	if btn_pause != null:
+		btn_pause.tooltip_text = "Pause (Esc / %s)" % Progress.keybind_label("pause")
+	if btn_start != null:
+		btn_start.tooltip_text = "Start next wave [%s]" % Progress.keybind_label("start_wave")
+	if btn_speed != null:
+		btn_speed.tooltip_text = "Cycle game speed 1x-3x [%s]" % Progress.keybind_label("speed")
+	if btn_hero != null:
+		btn_hero.tooltip_text = "Hero ability [%s]" % Progress.keybind_label("hero_ability")
+	if sim != null:
+		var types := sim.tower_types()
+		for i in mini(4, types.size()):
+			var t_id: String = types[i]
+			if shop_buttons.has(t_id):
+				var def: Dictionary = defs.towers[t_id]
+				(shop_buttons[t_id] as Button).tooltip_text = "%s  [%s]\n%s" % [def.lineage, Progress.keybind_label("tower_%d" % (i + 1)), def.desc]
+
+
+func _apply_settings() -> void:
+	_apply_audio_levels()
 	if world_env != null:
 		world_env.glow_enabled = bool(Progress.setting("glow")) and Progress.gfx_level() == 0
+	if _sun_light != null:
+		_sun_light.shadow_enabled = Progress.gfx_level() == 0
 	# MSAA leaks memory in the Compatibility renderer on some Android GPUs (godot#97967): off on phones
 	var aa := Viewport.MSAA_2X if (Progress.gfx_level() == 0 and not OS.has_feature("mobile")) else Viewport.MSAA_DISABLED
 	if get_viewport().msaa_3d != aa:
@@ -14987,8 +15141,8 @@ func _apply_settings() -> void:
 	var sc := clampf(float(Progress.setting("ui_scale")), 0.8, 1.6)
 	if not is_equal_approx(get_tree().root.content_scale_factor, sc):
 		get_tree().root.content_scale_factor = sc
-		if cam != null:
-			_frame_camera()
+	_apply_hud_handedness()
+	_refresh_key_hints()
 	_refresh_auto_button()
 
 
@@ -15011,6 +15165,7 @@ func _toggle_button(key: String) -> Button:
 	b.pressed.connect(func():
 		_sfx("click", -6.0)
 		Progress.data.settings[key] = not bool(Progress.setting(key))
+		Progress.save()
 		paint.call()
 		_apply_settings())
 	return b
@@ -15018,24 +15173,30 @@ func _toggle_button(key: String) -> Button:
 
 func _gfx_picker() -> HBoxContainer:
 	var row := HBoxContainer.new()
-	row.add_theme_constant_override("separation", 8)
+	row.add_theme_constant_override("separation", 6)
+	var opts := [[-1, "AUTO"], [0, "HIGH"], [1, "MEDIUM"], [2, "LOW"]]
 	var btns := []
-	for i in 3:
-		var b := _button(Progress.GFX_NAMES[i], Color(0.3, 0.3, 0.36), 17)
-		b.custom_minimum_size = Vector2(138, 60)
+	var paint := func():
+		var sel := int(Progress.setting("gfx"))
+		for j in opts.size():
+			_skin_button(btns[j], "tab_on" if int(opts[j][0]) == sel else "tab_off")
+	for opt in opts:
+		var val: int = opt[0]
+		var lbl: String = opt[1]
+		var b := _button(lbl, Color(0.3, 0.3, 0.36), 17)
+		b.custom_minimum_size = Vector2(106, 60)
 		b.autowrap_mode = TextServer.AUTOWRAP_OFF
 		btns.append(b)
 		row.add_child(b)
 		b.pressed.connect(func():
 			_sfx("click", -6.0)
-			Progress.data.settings.gfx = i
+			Progress.data.settings.gfx = val
 			Progress.save()
 			_apply_settings()
-			_toast("Graphics: %s (fully applies on the next map load)" % Progress.GFX_NAMES[i], C_GOLD)
-			for j in btns.size():
-				_skin_button(btns[j], "tab_on" if j == i else "tab_off"))
-	for j in btns.size():
-		_skin_button(btns[j], "tab_on" if j == Progress.gfx_level() else "tab_off")
+			var shown := ("Auto (%s)" % Progress.GFX_NAMES[Progress.gfx_level()].capitalize()) if val < 0 else lbl.capitalize()
+			_toast("Graphics: %s" % shown, C_GOLD)
+			paint.call())
+	paint.call()
 	return row
 
 
@@ -15072,7 +15233,7 @@ func _place_picker() -> HBoxContainer:
 func _scale_picker() -> HBoxContainer:
 	var row := HBoxContainer.new()
 	row.add_theme_constant_override("separation", 8)
-	var names := ["NORMAL", "LARGE", "HUGE"]
+	var names := ["SMALL", "MEDIUM", "LARGE"]
 	var btns := []
 	for i in Progress.UI_SCALES.size():
 		var v: float = Progress.UI_SCALES[i]
@@ -15084,6 +15245,7 @@ func _scale_picker() -> HBoxContainer:
 		b.pressed.connect(func():
 			_sfx("click", -6.0)
 			Progress.data.settings.ui_scale = v
+			Progress.save()
 			_apply_settings()
 			for j in btns.size():
 				_skin_button(btns[j], "tab_on" if j == i else "tab_off"))
@@ -15116,52 +15278,121 @@ func _slider(key: String) -> HSlider:
 	return sl
 
 
+func _add_setting_card(parent: VBoxContainer, label_txt: String, ctrl: Control) -> void:
+	var card := PanelContainer.new()
+	card.add_theme_stylebox_override("panel", _kit_sb("ui_card", 30, Vector4(16, 8, 14, 8)))
+	parent.add_child(card)
+	var hb := HBoxContainer.new()
+	hb.add_theme_constant_override("separation", 20)
+	card.add_child(hb)
+	var txt := label_txt
+	var hint := ""
+	if txt.contains(" ("):
+		hint = txt.substr(txt.find(" (") + 2).trim_suffix(")")
+		txt = txt.substr(0, txt.find(" ("))
+	var lv := VBoxContainer.new()
+	lv.add_theme_constant_override("separation", 0)
+	lv.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	lv.alignment = BoxContainer.ALIGNMENT_CENTER
+	hb.add_child(lv)
+	var l := _label(txt, 26, KIT_TEXT, 7)
+	l.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	lv.add_child(l)
+	if hint != "":
+		var hl := _label(hint[0].to_upper() + hint.substr(1), 17, KIT_DIM, 4)
+		hl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+		lv.add_child(hl)
+	ctrl.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	hb.add_child(ctrl)
+
+
+func _refresh_rebind_buttons() -> void:
+	for act in _rebind_btns:
+		var b: Button = _rebind_btns[act]
+		if not is_instance_valid(b):
+			continue
+		if _rebind_action == act:
+			b.text = "PRESS KEY..."
+			_skin_button(b, "green")
+		else:
+			b.text = Progress.keybind_label(act).to_upper()
+			_skin_button(b, "navy")
+
+
 func _open_settings() -> void:
+	_rebind_action = ""
+	_rebind_btns.clear()
 	var box: VBoxContainer = settings_panel.get_meta("box")
 	_reveal(settings_panel)
 	_clear_box(box)
-	box.set_meta("want_w", 760.0)
-	box.add_theme_constant_override("separation", 16)
-	box.add_child(_title_bar("SETTINGS"))
+	box.set_meta("want_w", 800.0)
 	box.add_theme_constant_override("separation", 10)
+	box.add_child(_title_bar("SETTINGS"))
+	var gfx_hint := "Auto: currently %s" % Progress.GFX_NAMES[Progress.gfx_level()].capitalize() if int(Progress.setting("gfx")) < 0 else "Choose Auto to match your device"
 	var rows := [
-		["Text and button size", _scale_picker()],
+		["Graphics (%s)" % gfx_hint, _gfx_picker()],
 		["Music volume", _slider("music")],
 		["Sound effects", _slider("sfx")],
 		["Auto-start waves", _toggle_button("auto_start")],
 		["Screen shake", _toggle_button("shake")],
 		["Gold popups", _toggle_button("popups")],
 		["Glow effects (turn off on slow phones)", _toggle_button("glow")],
-		["Graphics (Safe or Minimal if the game crashes)", _gfx_picker()],
-		["Tower placement", _place_picker()],
 	]
 	for r in rows:
-		# v0.9.92: each setting on its own card: the name (and a quiet hint under it), its control on the right
-		var card := PanelContainer.new()
-		card.add_theme_stylebox_override("panel", _kit_sb("ui_card", 30, Vector4(16, 8, 14, 8)))
-		box.add_child(card)
-		var hb := HBoxContainer.new()
-		hb.add_theme_constant_override("separation", 20)
-		card.add_child(hb)
-		var txt := str(r[0])
-		var hint := ""
-		if txt.contains(" ("):
-			hint = txt.substr(txt.find(" (") + 2).trim_suffix(")")
-			txt = txt.substr(0, txt.find(" ("))
-		var lv := VBoxContainer.new()
-		lv.add_theme_constant_override("separation", 0)
-		lv.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-		lv.alignment = BoxContainer.ALIGNMENT_CENTER
-		hb.add_child(lv)
-		var l := _label(txt, 28, KIT_TEXT, 7)
-		l.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-		lv.add_child(l)
-		if hint != "":
-			var hl := _label(hint[0].to_upper() + hint.substr(1), 18, KIT_DIM, 4)
-			hl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-			lv.add_child(hl)
-		(r[1] as Control).size_flags_vertical = Control.SIZE_SHRINK_CENTER
-		hb.add_child(r[1])
+		_add_setting_card(box, str(r[0]), r[1] as Control)
+
+	# ---- Controls section (game-rules.md section 2: button size, left-handed, rebindable computer keys, Reset to defaults)
+	var chdr := _label("CONTROLS", 24, C_GOLD, 6)
+	chdr.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	box.add_child(chdr)
+	_add_setting_card(box, "Button size (scales menus and HUD)", _scale_picker())
+	_add_setting_card(box, "Left-handed (mirrors the sidebar and HUD)", _toggle_button("left_handed"))
+	_add_setting_card(box, "Tower placement", _place_picker())
+
+	var kb_card := PanelContainer.new()
+	kb_card.add_theme_stylebox_override("panel", _kit_sb("ui_card", 30, Vector4(16, 10, 14, 10)))
+	box.add_child(kb_card)
+	var kb_v := VBoxContainer.new()
+	kb_v.add_theme_constant_override("separation", 8)
+	kb_card.add_child(kb_v)
+	var kbl := _label("Keyboard keys  (tap a key to rebind, Esc cancels, duplicates swap)", 20, KIT_DIM, 4)
+	kbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	kb_v.add_child(kbl)
+	var kb_grid := GridContainer.new()
+	kb_grid.columns = 2
+	kb_grid.add_theme_constant_override("h_separation", 18)
+	kb_grid.add_theme_constant_override("v_separation", 8)
+	kb_v.add_child(kb_grid)
+	for act in Progress.KEYBIND_ORDER:
+		var rbox := HBoxContainer.new()
+		rbox.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		rbox.add_theme_constant_override("separation", 8)
+		kb_grid.add_child(rbox)
+		var al := _label(str(Progress.KEYBIND_LABELS[act]), 21, KIT_TEXT, 5)
+		al.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		rbox.add_child(al)
+		var kb_btn := _button(Progress.keybind_label(act).to_upper(), Color(0.24, 0.3, 0.44), 18)
+		kb_btn.custom_minimum_size = Vector2(138, 48)
+		kb_btn.autowrap_mode = TextServer.AUTOWRAP_OFF
+		kb_btn.pressed.connect(func():
+			_sfx("click", -6.0)
+			_rebind_action = "" if _rebind_action == act else act
+			_refresh_rebind_buttons())
+		rbox.add_child(kb_btn)
+		_rebind_btns[act] = kb_btn
+	_refresh_rebind_buttons()
+
+	var reset_ctrl := _button("RESET CONTROLS TO DEFAULTS", Color(0.32, 0.34, 0.44), 22)
+	reset_ctrl.custom_minimum_size = Vector2(0, 58)
+	reset_ctrl.pressed.connect(func():
+		_sfx("click")
+		_rebind_action = ""
+		Progress.reset_controls()
+		_apply_settings()
+		_toast("Controls reset to defaults.", C_GOLD)
+		_open_settings())
+	box.add_child(reset_ctrl)
+
 	var note := _label("Auto-start: after you start wave 1, each next wave starts 2 seconds after the last one is cleared.", 18, KIT_DIM, 5)
 	note.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	note.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
@@ -15170,24 +15401,26 @@ func _open_settings() -> void:
 		var cr := _label("The game closed unexpectedly last time, so graphics were lowered to %s." % Progress.GFX_NAMES[Progress.gfx_level()], 18, Color(1, 0.75, 0.5), 5)
 		cr.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 		box.add_child(cr)
-	var reset := _button("RESET TO NEW PLAYER (test)", Color(0.62, 0.2, 0.18), 22)
-	reset.custom_minimum_size = Vector2(0, 64)
-	reset.pressed.connect(func():
-		_sfx("click")
-		if not reset.has_meta("armed"):
-			reset.set_meta("armed", true)
-			reset.text = "TAP AGAIN: WIPE ALL PROGRESS?"
-			return
-		Progress.reset_progress()
-		Progress.current_map = ""
-		Progress.open_map_select = false
-		get_tree().paused = false
-		Packs.travel())
-	box.add_child(reset)
+	if not Arcade.on or Arcade.test_build:
+		var reset := _button("RESET TO NEW PLAYER (test)", Color(0.62, 0.2, 0.18), 22)
+		reset.custom_minimum_size = Vector2(0, 64)
+		reset.pressed.connect(func():
+			_sfx("click")
+			if not reset.has_meta("armed"):
+				reset.set_meta("armed", true)
+				reset.text = "TAP AGAIN: WIPE ALL PROGRESS?"
+				return
+			Progress.reset_progress()
+			Progress.current_map = ""
+			Progress.open_map_select = false
+			get_tree().paused = false
+			Packs.travel())
+		box.add_child(reset)
 	var done := _button("DONE", Color(0.2, 0.58, 0.18), 34)
 	done.custom_minimum_size = Vector2(0, 84)
 	done.pressed.connect(func():
 		_sfx("click")
+		_rebind_action = ""
 		Progress.save()
 		settings_panel.visible = false)
 	box.add_child(done)
@@ -16834,6 +17067,21 @@ func _scroll_under(pos: Vector2) -> ScrollContainer:
 
 
 func _input(event: InputEvent) -> void:
+	if _rebind_action != "" and event is InputEventKey and event.pressed and not event.echo:
+		var kc := (event as InputEventKey).keycode
+		if kc == KEY_ESCAPE:
+			_rebind_action = ""
+			_refresh_rebind_buttons()
+			get_viewport().set_input_as_handled()
+			return
+		if kc != KEY_NONE and kc not in [KEY_SHIFT, KEY_CTRL, KEY_ALT, KEY_META]:
+			Progress.set_keybind(_rebind_action, kc)
+			_rebind_action = ""
+			_refresh_rebind_buttons()
+			_refresh_key_hints()
+			_sfx("click", -4.0)
+			get_viewport().set_input_as_handled()
+			return
 	if _place_drag_input(event):
 		return
 	if event is InputEventMouseButton:
@@ -17049,18 +17297,36 @@ func _on_defeat() -> void:
 			modals.erase(dlg)
 			dlg.queue_free()
 		_show_overlay(false)
-	var go := _fizz_button("SECOND WIND", Arcade.SECOND_WIND_FIZZ, Color(0.2, 0.58, 0.18), 32)
-	go.custom_minimum_size = Vector2(520, 100)
+	var do_revive := func():
+		second_wind_used = true
+		if is_instance_valid(dlg):
+			modals.erase(dlg)
+			dlg.queue_free()
+		sim.second_wind(Arcade.SECOND_WIND_LIVES)
+	var go := _fizz_button("SECOND WIND", Arcade.SECOND_WIND_FIZZ, Color(0.2, 0.58, 0.18), 30)
+	go.custom_minimum_size = Vector2(390 if Arcade.ads_available() else 520, 100)
 	go.pressed.connect(func():
-		_fizz_buy(Arcade.SECOND_WIND_FIZZ, "Second Wind", "", func():
-			second_wind_used = true
-			if is_instance_valid(dlg):
-				modals.erase(dlg)
-				dlg.queue_free()
-			sim.second_wind(Arcade.SECOND_WIND_LIVES)))
+		_fizz_buy(Arcade.SECOND_WIND_FIZZ, "Second Wind", "", do_revive))
 	btns.add_child(go)
-	var no := _button("GIVE UP", Color(0.24, 0.3, 0.44), 30)
-	no.custom_minimum_size = Vector2(260, 100)
+	if Arcade.ads_available():
+		Arcade.ad_shown("Second Wind")
+		var ad_btn := _button("WATCH AD", Color(0.18, 0.48, 0.68), 30)
+		ad_btn.custom_minimum_size = Vector2(280, 100)
+		ad_btn.pressed.connect(func():
+			if fizz_busy:
+				return
+			fizz_busy = true
+			_sfx("click")
+			var res: Dictionary = await Arcade.watch_ad("Second Wind")
+			fizz_busy = false
+			if bool(res.get("ok", false)):
+				do_revive.call()
+			elif str(res.get("reason", "")) != "cancelled":
+				_sfx("error", -4.0, 0.0)
+				_notice("Ad unavailable right now. Try again.", Color(1.0, 0.72, 0.5)))
+		btns.add_child(ad_btn)
+	var no := _button("GIVE UP", Color(0.24, 0.3, 0.44), 28)
+	no.custom_minimum_size = Vector2(220, 100)
 	no.pressed.connect(func():
 		if fizz_busy:
 			return
