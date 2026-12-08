@@ -40,6 +40,7 @@ var endless := false
 var rng := RandomNumberGenerator.new()
 
 var enemies: Array = []
+var _enemy_map: Dictionary = {}      # enemy id -> enemy dict (O(1) lookup for homing projectiles)
 var towers: Array = []
 var projectiles: Array = []
 var spawn_queue: Array = []     # sorted by tick
@@ -703,6 +704,7 @@ func second_wind(to_lives: int) -> bool:
 		return false
 	var back := second_wind_wave()
 	enemies.clear()
+	_enemy_map.clear()
 	projectiles.clear()
 	spawn_queue.clear()
 	wave_remaining.clear()
@@ -793,6 +795,7 @@ func _spawn_enemy(type: String, w: int, dist: float = SPAWN_DIST, pi: int = 0) -
 		"expose_amt": 0.0, "expose_until": 0,
 	}
 	enemies.append(e)
+	_enemy_map[e.id] = e
 	events.append({"e": "spawn", "id": e.id})
 	return e
 
@@ -928,26 +931,59 @@ func _finish_enemy(e: Dictionary) -> void:
 # ---------------------------------------------------------------- targeting
 ## mode: first = closest to the base, strong = toughest (bosses first), close = nearest the tower, last = furthest back
 func _find_targets(center: Vector2, rng_radius: float, limit: int = 1, mode: String = "first", air := true) -> Array:
-	var found := []
 	var r2 := rng_radius * rng_radius
+	if limit == 1:
+		# Fast zero-allocation O(N) scan for the 90%+ single-target case (no array build, closure, or sort).
+		var best = null
+		var best_rem := 0.0
+		var best_hp := -1.0
+		var best_d2 := INF
+		for e in enemies:
+			if not e.alive or e.hidden:
+				continue
+			var d2: float = e.pos.distance_squared_to(center)
+			if d2 > r2:
+				continue
+			if e.cloak and tick >= e.revealed_until:
+				continue
+			if e.flying and not air:
+				continue
+			match mode:
+				"strong":
+					var hp: float = float(e.max_hp)
+					var rm := remaining(e)
+					if best == null or hp > best_hp or (hp == best_hp and rm < best_rem):
+						best = e; best_hp = hp; best_rem = rm
+				"close":
+					if best == null or d2 < best_d2:
+						best = e; best_d2 = d2
+				"last":
+					var rm2 := remaining(e)
+					if best == null or rm2 > best_rem:
+						best = e; best_rem = rm2
+				_:
+					var rm3 := remaining(e)
+					if best == null or rm3 < best_rem:
+						best = e; best_rem = rm3
+		return [best] if best != null else []
+	var found := []
 	for e in enemies:
-		if e.alive and e.pos.distance_squared_to(center) <= r2:
-			if e.hidden:
-				continue        # inside a tunnel
+		if e.alive and not e.hidden and e.pos.distance_squared_to(center) <= r2:
 			if e.cloak and tick >= e.revealed_until:
 				continue        # invisible until a Control tower, a spotter or the hero sees it
 			if e.flying and not air:
 				continue
 			found.append(e)
-	match mode:
-		"strong":
-			found.sort_custom(func(a, b): return a.max_hp > b.max_hp or (a.max_hp == b.max_hp and remaining(a) < remaining(b)))
-		"close":
-			found.sort_custom(func(a, b): return a.pos.distance_squared_to(center) < b.pos.distance_squared_to(center))
-		"last":
-			found.sort_custom(func(a, b): return remaining(a) > remaining(b))
-		_:
-			found.sort_custom(func(a, b): return remaining(a) < remaining(b))
+	if found.size() > 1:
+		match mode:
+			"strong":
+				found.sort_custom(func(a, b): return a.max_hp > b.max_hp or (a.max_hp == b.max_hp and remaining(a) < remaining(b)))
+			"close":
+				found.sort_custom(func(a, b): return a.pos.distance_squared_to(center) < b.pos.distance_squared_to(center))
+			"last":
+				found.sort_custom(func(a, b): return remaining(a) > remaining(b))
+			_:
+				found.sort_custom(func(a, b): return remaining(a) < remaining(b))
 	if limit > 0 and found.size() > limit:
 		found.resize(limit)
 	return found
@@ -963,14 +999,16 @@ func _effective_stats(t: Dictionary) -> Dictionary:
 	t.buffed = false
 	if hero != null and not is_hero:
 		var au: Dictionary = hero_def.get("aura", {})
-		if not au.is_empty() and t.pos.distance_to(hero.pos) <= aura_radius():
-			var lin: String = str(au.get("lineage", ""))
-			if lin == "" or defs.towers[t.type].lineage == lin:
-				var lv := float(hero.level - 1)
-				dmg_mult += float(au.get("damage", 0.0)) + float(au.get("damage_per_level", 0.0)) * lv
-				spd += float(au.get("speed", 0.0)) + float(au.get("speed_per_level", 0.0)) * lv
-				rng_mult += float(au.get("range", 0.0)) + float(au.get("range_per_level", 0.0)) * lv
-				t.buffed = true
+		if not au.is_empty():
+			var ar := aura_radius()
+			if t.pos.distance_squared_to(hero.pos) <= ar * ar:
+				var lin: String = str(au.get("lineage", ""))
+				if lin == "" or defs.towers[t.type].lineage == lin:
+					var lv := float(hero.level - 1)
+					dmg_mult += float(au.get("damage", 0.0)) + float(au.get("damage_per_level", 0.0)) * lv
+					spd += float(au.get("speed", 0.0)) + float(au.get("speed_per_level", 0.0)) * lv
+					rng_mult += float(au.get("range", 0.0)) + float(au.get("range_per_level", 0.0)) * lv
+					t.buffed = true
 	var fury := tick < fury_until and not is_hero
 	if not t.buffed and not fury:
 		return s
@@ -990,6 +1028,15 @@ func can_hit_air(s: Dictionary, is_hero := false) -> bool:
 	return is_hero or s.kind == "projectile" or s.kind == "pulse" or float(s.get("anti_air", 0.0)) > 0.0
 
 
+func _make_src(s: Dictionary, t: Dictionary, air: bool) -> Dictionary:
+	var src := s.duplicate()
+	src.tower_id = t.id
+	src.air = air
+	if t.get("is_hero", false):
+		src.hero = true
+	return src
+
+
 func _unit_attack(t: Dictionary) -> void:
 	if tick < int(t.get("stun_until", 0)):
 		return          # knocked out by an EMP
@@ -997,17 +1044,13 @@ func _unit_attack(t: Dictionary) -> void:
 	if t.cd > 0.0:
 		return
 	var s := _effective_stats(t)
-	var src := s.duplicate()
-	src.tower_id = t.id
 	var air := can_hit_air(s, t.get("is_hero", false))
-	src.air = air
-	if t.get("is_hero", false):
-		src.hero = true
 	match s.kind:
 		"projectile":
 			var tg := _find_targets(t.pos, s.range, int(s.get("shots", 1)), t.target, air)
 			if tg.is_empty():
 				return
+			var src := _make_src(s, t, air)
 			t.facing = (tg[0].pos - t.pos).normalized()
 			for e in tg:
 				var dmg := float(s.damage)
@@ -1023,33 +1066,36 @@ func _unit_attack(t: Dictionary) -> void:
 			var tg2 := _find_targets(t.pos, s.range, 1, t.target, air)
 			if tg2.is_empty():
 				return
+			var src2 := _make_src(s, t, air)
 			var e2: Dictionary = tg2[0]
 			var flight := float(s.flight)
 			var lead := pos_at(e2.dist + e2.speed * flight * 0.85, e2.pi)
 			t.facing = (lead - t.pos).normalized()
 			_add_projectile({"kind": "lob", "pos": t.pos, "start": t.pos, "aim": lead,
-				"t": 0.0, "flight": flight, "damage": float(s.damage), "src": src})
+				"t": 0.0, "flight": flight, "damage": float(s.damage), "src": src2})
 			t.cd = float(s.cooldown)
 			events.append({"e": "fire", "id": t.id})
 		"melee":
 			var tg3 := _find_targets(t.pos, s.range, int(s.max_targets), t.target, air)
 			if tg3.is_empty():
 				return
+			var src3 := _make_src(s, t, air)
 			t.facing = (tg3[0].pos - t.pos).normalized()
 			var hit3 := []
 			for e3 in tg3:
 				hit3.append(e3.id)
-				_damage(e3, float(s.damage), s.dtype, src)
+				_damage(e3, float(s.damage), s.dtype, src3)
 			t.cd = float(s.cooldown)
 			events.append({"e": "slam", "id": t.id, "radius": float(s.range), "targets": hit3})    # (targets: for the visuals)
 		"pulse":
 			var tg4 := _find_targets(t.pos, s.range, 0, "first", air)
 			if tg4.is_empty():
 				return
+			var src4 := _make_src(s, t, air)
 			var hit4 := []
 			for e4 in tg4:
 				hit4.append(e4.id)
-				_damage(e4, float(s.damage), s.dtype, src)
+				_damage(e4, float(s.damage), s.dtype, src4)
 			t.cd = float(s.cooldown)
 			events.append({"e": "pulse", "id": t.id, "radius": float(s.range), "targets": hit4})
 
@@ -1076,22 +1122,22 @@ func step() -> void:
 		if not e.alive:
 			continue
 		e.prev_pos = e.pos
-		var dd: Dictionary = defs.enemies[e.type]
-		if dd.has("regen") and e.hp < e.max_hp:
-			e.hp = minf(e.max_hp, e.hp + e.max_hp * float(dd.regen) * TICK)
-		if dd.has("enrage") and not e.enraged and e.hp < e.max_hp * float(dd.enrage.below):
+		var d: Dictionary = defs.enemies[e.type]
+		if d.has("regen") and e.hp < e.max_hp:
+			e.hp = minf(e.max_hp, e.hp + e.max_hp * float(d.regen) * TICK)
+		if d.has("enrage") and not e.enraged and e.hp < e.max_hp * float(d.enrage.below):
 			e.enraged = true
-			e.speed *= float(dd.enrage.speed_mult)
+			e.speed *= float(d.enrage.speed_mult)
 			events.append({"e": "enrage", "id": e.id})
 		if tick < e.burn_until:
 			_raw_damage(e, e.burn_dps * TICK, {"tower_id": e.burn_src})
 			if not e.alive:
 				continue
-		if dd.has("emp") and float(dd.emp.every) < 900.0:
+		if d.has("emp") and float(d.emp.every) < 900.0:
 			e.emp_cd -= TICK
 			if e.emp_cd <= 0.0:
-				e.emp_cd = float(dd.emp.every)
-				_emp_blast(e.pos, float(dd.emp.radius), float(dd.emp.duration), int(e.id))
+				e.emp_cd = float(d.emp.every)
+				_emp_blast(e.pos, float(d.emp.radius), float(d.emp.duration), int(e.id))
 		var d_before: float = e.dist
 		if tick >= e.stun_until:
 			var sp: float = e.speed
@@ -1100,7 +1146,6 @@ func step() -> void:
 			if not e.flying:
 				sp *= float(zone_at(e.dist, e.pi)[0])     # speed lanes and mud (flyers pass over them)
 			e.dist += sp * TICK
-		var d: Dictionary = defs.enemies[e.type]
 		if e.max_shield > 0.0 and e.shield < e.max_shield and tick - e.last_hit > int(float(d.get("shield_delay", 3.0)) / TICK):
 			e.shield = e.max_shield
 			events.append({"e": "shield_up", "id": e.id})
@@ -1110,9 +1155,11 @@ func step() -> void:
 				e.heal_cd = float(d.heal.every)
 				var healed := false
 				var hr := float(d.heal.radius)
+				var hr2 := hr * hr
+				var hpct := float(d.heal.pct)
 				for o in enemies:
-					if o.alive and o.id != e.id and not o.boss and o.hp < o.max_hp and o.pos.distance_to(e.pos) <= hr:
-						o.hp = minf(o.max_hp, o.hp + o.max_hp * float(d.heal.pct))
+					if o.alive and o.id != e.id and not o.boss and o.hp < o.max_hp and o.pos.distance_squared_to(e.pos) <= hr2:
+						o.hp = minf(o.max_hp, o.hp + o.max_hp * hpct)
 						healed = true
 				if healed:
 					events.append({"e": "heal", "id": e.id, "radius": hr})
@@ -1161,7 +1208,8 @@ func step() -> void:
 				p.aim = tgt.pos
 			var to: Vector2 = p.aim - p.pos
 			var stepd: float = p.speed * TICK
-			if to.length() <= stepd + 0.2:
+			var reach := stepd + 0.2
+			if to.length_squared() <= reach * reach:
 				p.pos = p.aim
 				_impact(p, tgt if (tgt != null and tgt.alive) else null)
 				continue
@@ -1181,6 +1229,8 @@ func step() -> void:
 	for e in enemies:
 		if e.alive:
 			alive.append(e)
+		else:
+			_enemy_map.erase(e.id)
 	enemies = alive
 
 
@@ -1196,14 +1246,16 @@ func _reveal_cloaked() -> void:
 	var eyes := []
 	for t in towers:
 		if t.stats.kind == "pulse" or float(t.stats.get("detect", 0.0)) > 0.0:
-			eyes.append([t.pos, float(t.stats.range)])
+			var r := float(t.stats.range)
+			eyes.append([t.pos, r * r])
 	if hero != null:
-		eyes.append([hero.pos, maxf(float(hero.stats.range), aura_radius()) + 0.5])
+		var hr := maxf(float(hero.stats.range), aura_radius()) + 0.5
+		eyes.append([hero.pos, hr * hr])
 	for e in enemies:
 		if not e.alive or not e.cloak:
 			continue
 		for ey in eyes:
-			if e.pos.distance_to(ey[0]) <= ey[1]:
+			if e.pos.distance_squared_to(ey[0]) <= float(ey[1]):
 				if tick >= e.revealed_until:
 					events.append({"e": "reveal", "id": e.id})
 				e.revealed_until = tick + 60
@@ -1223,15 +1275,16 @@ func _chain(first: Dictionary, p: Dictionary, src: Dictionary) -> void:
 	var cur: Dictionary = first
 	var dmg := float(p.damage)
 	var reach := float(src.get("chain_range", 2.5))
+	var reach2 := reach * reach
 	for k in int(src.chain):
 		dmg *= 0.7
 		var best = null
-		var bd := reach
+		var bd2 := reach2
 		for e in enemies:
 			if e.alive and not e.hidden and not (e.id in hit) and not (e.cloak and tick >= e.revealed_until):
-				var d: float = e.pos.distance_to(cur.pos)
-				if d <= bd:
-					bd = d
+				var d2: float = e.pos.distance_squared_to(cur.pos)
+				if d2 <= bd2:
+					bd2 = d2
 					best = e
 		if best == null:
 			break
@@ -1244,10 +1297,7 @@ func _chain(first: Dictionary, p: Dictionary, src: Dictionary) -> void:
 
 
 func _enemy_by_id(id: int):
-	for e in enemies:
-		if e.id == id:
-			return e
-	return null
+	return _enemy_map.get(id, null)
 
 
 func _impact(p: Dictionary, direct) -> void:

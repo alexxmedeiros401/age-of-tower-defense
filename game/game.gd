@@ -401,8 +401,9 @@ func _build_world() -> void:
 	sun.light_color = theme.sun
 	sun.light_energy = theme.sun_e
 	sun.shadow_enabled = Progress.gfx_level() == 0
+	sun.directional_shadow_mode = DirectionalLight3D.SHADOW_ORTHOGONAL
 	sun.shadow_blur = 1.5
-	sun.directional_shadow_max_distance = 80.0
+	sun.directional_shadow_max_distance = 75.0
 	add_child(sun)
 
 	if _style2():
@@ -3349,6 +3350,9 @@ func _hit_flash(n: Node3D) -> void:
 		n.remove_meta("flash_on")
 	else:
 		n.set_meta("flash_on", true)
+	if n.get_meta("_last_ov", null) == want and n.has_meta("_last_ov"):
+		return
+	n.set_meta("_last_ov", want)
 	for mi in n.get_meta("body_mis", []):
 		(mi as MeshInstance3D).material_overlay = want
 
@@ -3556,6 +3560,10 @@ func _make_robot(type: String) -> Node3D:
 	flame.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	flame.name = "Burn"
 	flame.visible = false
+	root.set_meta("_n_burn", flame)
+	root.set_meta("_n_model", root.get_node_or_null("Model"))
+	root.set_meta("_bar_h", h)
+	root.set_meta("_hover_bob", type in ["scout", "carrier", "repair_drone"] or bool(d.get("flying", false)))
 	if d.get("boss", false):
 		var tag := Label3D.new()
 		tag.text = str(d.name)
@@ -3572,10 +3580,10 @@ func _make_robot(type: String) -> Node3D:
 	if d.has("shield") and not root.has_meta("shield_panel"):   # (the HQ Shield Bot shows its shield on its panel)
 		# v0.9.27: a glowing rim instead of a milky sphere, so the robot inside stays readable
 		var bm := ShaderMaterial.new()
-		bm.shader = load("res://game/shaders/shield_bubble.gdshader")
+		bm.shader = _res("res://game/shaders/shield_bubble.gdshader")
 		var boss: bool = d.get("boss", false)
 		var br: float = 0.75 if not boss else 2.2
-		var bubble := _mi(_sph(br, 24), bm, root, Vector3(0, br * 0.85, 0))
+		var bubble := _mi(_sph_c(br, 16), bm, root, Vector3(0, br * 0.85, 0))
 		if boss and root.has_meta("anim"):         # (an HQ boss: a dome hugging its body, not a ball over it)
 			bubble.scale = Vector3(1.0, 0.62, 1.0)
 			bubble.position.y = 0.95
@@ -3587,49 +3595,49 @@ func _make_robot(type: String) -> Node3D:
 				bubble.position = Vector3(0, 1.5, 0)
 		bubble.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 		bubble.name = "Bubble"
-	var mark := TorusMesh.new()
-	mark.inner_radius = 0.28
-	mark.outer_radius = 0.36
-	mark.rings = 16
-	mark.ring_segments = 4
-	var mk := _mi(mark, _mat("expose_mark", Color(1, 0.8, 0.2), {"emit": Color(1, 0.7, 0.1), "emit_e": 2.0, "unshaded": true}), root, Vector3(0, h + 0.25, 0))
+		root.set_meta("_n_bubble", bubble)
+	var mk := _mi(_fx_mesh("expose_mark"), _mat("expose_mark", Color(1, 0.8, 0.2), {"emit": Color(1, 0.7, 0.1), "emit_e": 2.0, "unshaded": true}), root, Vector3(0, h + 0.25, 0))
+	mk.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	mk.name = "Mark"
 	mk.visible = false
+	root.set_meta("_n_mark", mk)
 	var bar := Node3D.new()
 	bar.name = "Bar"
 	bar.position = Vector3(0, h, 0)
 	root.add_child(bar)
-	var bw := 2.0 if d.get("boss", false) else 0.8
-	var q := QuadMesh.new()
-	q.size = Vector2(bw, 0.22 if d.get("boss", false) else 0.12)
+	var is_boss_bar: bool = d.get("boss", false)
+	var bw := 2.0 if is_boss_bar else 0.8
+	var q: QuadMesh = _fx_mesh("bar_boss" if is_boss_bar else "bar_reg")
 	_mi(q, _mat("bar_bg", Color(0.08, 0.04, 0.04), {"unshaded": true, "billboard": true, "nodepth": true}), bar)
 	var fgm := _mat("bar_fg", Color(0.4, 1.0, 0.3), {"unshaded": true, "billboard": true, "nodepth": true})
 	fgm.render_priority = 3      # always on top of its dark background (same depth = flicker)
 	var fg := _mi(q, fgm, bar, Vector3.ZERO)
 	fg.name = "Fg"
 	bar.visible = false
+	root.set_meta("_n_bar", bar)
+	root.set_meta("_n_fg", fg)
+	root.set_meta("_bar_w", bw)
 	return root
 
 
 # =================================================================== fx
 func _ring_fx(pos: Vector3, radius: float, col: Color, life := 0.4) -> void:
-	var tor := TorusMesh.new()
-	tor.inner_radius = 0.86
-	tor.outer_radius = 1.0
-	tor.rings = 32
-	tor.ring_segments = 4
-	var m := StandardMaterial3D.new()
-	m.albedo_color = col
-	m.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	if not _fx_room(1):
+		return
+	var rkey := "ring_%d_%d_%d_%d" % [int(round(col.r * 255)), int(round(col.g * 255)), int(round(col.b * 255)), int(round(col.a * 255))]
+	var m := _mat(rkey, col, {"unshaded": true})
 	m.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
-	var n := _mi(tor, m, self, pos, Vector3.ZERO, Vector3(0.2, 0.05, 0.2))
-	effects.append({"node": n, "t": 0.0, "life": life, "kind": "ring", "r": radius, "mat": m})
+	var n := _mi(_fx_mesh("ring"), m, self, pos, Vector3.ZERO, Vector3(0.2, 0.05, 0.2))
+	n.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	effects.append({"node": n, "t": 0.0, "life": life, "kind": "ring", "r": radius})
 
 
 func _float_text(pos: Vector3, text: String, col: Color, size := 56) -> void:
 	if attract:
 		return
 	if not Progress.setting("popups") and text.begins_with("+"):
+		return
+	if not _fx_room(1):
 		return
 	var l := Label3D.new()
 	l.text = text
@@ -3674,6 +3682,28 @@ func _fx_mesh(key: String) -> Mesh:
 				var q := QuadMesh.new()
 				q.size = Vector2(0.16, 0.16)
 				_fx_meshes[key] = q
+			"ring":
+				var tor := TorusMesh.new()
+				tor.inner_radius = 0.86
+				tor.outer_radius = 1.0
+				tor.rings = 24
+				tor.ring_segments = 4
+				_fx_meshes[key] = tor
+			"expose_mark":
+				var em := TorusMesh.new()
+				em.inner_radius = 0.28
+				em.outer_radius = 0.36
+				em.rings = 14
+				em.ring_segments = 4
+				_fx_meshes[key] = em
+			"bar_reg":
+				var br := QuadMesh.new()
+				br.size = Vector2(0.8, 0.12)
+				_fx_meshes[key] = br
+			"bar_boss":
+				var bb := QuadMesh.new()
+				bb.size = Vector2(2.0, 0.22)
+				_fx_meshes[key] = bb
 	return _fx_meshes[key]
 
 
@@ -5069,7 +5099,7 @@ func _tick_effect(fx: Dictionary, dt: float, landed: Array) -> bool:
 			"ring":
 				var r: float = fx.r * (0.3 + 0.7 * sqrt(k))
 				n.scale = Vector3(r, 0.05, r)
-				fx.mat.albedo_color.a = 1.0 - k
+				_fade(n, k)
 			"text":
 				n.position.y += dt * 1.6
 				n.scale = Vector3.ONE * (1.0 + 0.4 * maxf(0.0, 0.15 - fx.t) / 0.15)
@@ -10318,7 +10348,7 @@ func _sync_visuals(alpha: float) -> void:
 		var p: Vector2 = e.prev_pos.lerp(e.pos, alpha)
 		n.position = _v3(p)
 		var sink := _tunnel_sink(e, alpha)
-		var bar_h := float(defs.enemies[e.type].get("bar_h", 1.4))
+		var bar_h: float = float(n.get_meta("_bar_h", 1.4))
 		var sunk := 0.0                              # how far underground it's drawn: going down a tunnel ramp (or up one)
 		n.visible = sink < 1.0
 		if sink > 0.0:
@@ -10361,28 +10391,31 @@ func _sync_visuals(alpha: float) -> void:
 		_hit_flash(n)
 		var body = n.get_meta("body")
 		if body != null:
-			var bob: float = absf(sin(ph)) * 0.05
-			if e.type in ["scout", "carrier", "repair_drone"] or e.flying:
-				bob = sin(time_s * 5.0 + e.id) * 0.08
+			var bob: float = sin(time_s * 5.0 + e.id) * 0.08 if bool(n.get_meta("_hover_bob", false)) else absf(sin(ph)) * 0.05
 			body.position.y = bob
 			body.rotation.z = sin(time_s * 40.0) * 0.12 if stunned else 0.0
 		var punch: float = n.get_meta("punch")
 		if punch > 0.0:
 			n.set_meta("punch", maxf(0.0, punch - 0.18))
-			var model: Node3D = n.get_node("Model")
-			var sc: float = float(defs.enemies[e.type].get("model_scale", 0.9)) * (1.0 + punch * 0.12)
-			model.scale = Vector3(sc, sc * (1.0 - punch * 0.08), sc)
+			var model: Node3D = n.get_meta("_n_model")
+			if model != null:
+				var sc: float = float(defs.enemies[e.type].get("model_scale", 0.9)) * (1.0 + punch * 0.12)
+				model.scale = Vector3(sc, sc * (1.0 - punch * 0.08), sc)
 		if n.has_meta("shield_panel"):
 			var spn: MeshInstance3D = n.get_meta("shield_panel")
 			var held: bool = e.shield > 0.0
 			if spn.visible != held:
 				spn.visible = held
-		var bubble: MeshInstance3D = n.get_node_or_null("Bubble")
-		if bubble != null:
-			bubble.visible = e.shield > 0.0
-			if bubble.visible:
-				var bmat := bubble.material_override as ShaderMaterial
-				bmat.set_shader_parameter("strength", 0.45 + 0.55 * clampf(e.shield / maxf(e.max_shield, 1.0), 0.0, 1.0))
+		if n.has_meta("_n_bubble"):
+			var bubble: MeshInstance3D = n.get_meta("_n_bubble")
+			var show_b: bool = e.shield > 0.0
+			if bubble.visible != show_b:
+				bubble.visible = show_b
+			if show_b:
+				var sh_val := 0.45 + 0.55 * clampf(e.shield / maxf(e.max_shield, 1.0), 0.0, 1.0)
+				if not is_equal_approx(float(n.get_meta("_last_sh", -1.0)), sh_val):
+					n.set_meta("_last_sh", sh_val)
+					(bubble.material_override as ShaderMaterial).set_shader_parameter("strength", sh_val)
 		if e.cloak:
 			var want := 0.78 if sim.tick >= e.revealed_until else 0.0
 			if float(n.get_meta("cloak_t", -1.0)) != want:
@@ -10390,25 +10423,33 @@ func _sync_visuals(alpha: float) -> void:
 				for sw in n.get_meta("ghost"):
 					(sw[0] as MeshInstance3D).set_surface_override_material(int(sw[1]), sw[2] if want > 0.0 else null)
 				for ol in n.get_meta("outlines", []):
-					(ol as MeshInstance3D).visible = want <= 0.0 and Progress.gfx_level() < 2
-		var burn: Node3D = n.get_node("Burn")
-		burn.visible = sim.tick < e.burn_until
-		if burn.visible:
+					(ol as MeshInstance3D).visible = want <= 0.0 and gl_now < 2
+		var burn: Node3D = n.get_meta("_n_burn")
+		var burn_on: bool = sim.tick < e.burn_until
+		if burn.visible != burn_on:
+			burn.visible = burn_on
+		if burn_on:
 			burn.scale = Vector3(1, 0.8 + 0.4 * absf(sin(time_s * 13.0 + e.id)), 1)
-		var mark: Node3D = n.get_node("Mark")
-		mark.visible = sim.tick < e.expose_until
-		if mark.visible:
+		var mark: Node3D = n.get_meta("_n_mark")
+		var mark_on: bool = sim.tick < e.expose_until
+		if mark.visible != mark_on:
+			mark.visible = mark_on
+		if mark_on:
 			mark.rotation.y = time_s * 3.0
-		var bar: Node3D = n.get_node("Bar")
+		var bar: Node3D = n.get_meta("_n_bar")
 		if sunk > bar_h * 0.5:
-			bar.visible = false                      # (drawn without depth: it would show through the ground)
+			if bar.visible:
+				bar.visible = false                  # (drawn without depth: it would show through the ground)
 		elif e.hp < e.max_hp and not attract and not _hide_bars:
-			bar.visible = true
+			if not bar.visible:
+				bar.visible = true
 			bar.global_rotation = Vector3.ZERO     # don't swing around when the robot turns a corner
-			var fg: MeshInstance3D = bar.get_node("Fg")
-			var f: float = clampf(e.hp / e.max_hp, 0.0, 1.0)
-			fg.scale.x = maxf(f, 0.001)
-			fg.position.x = -(1.0 - f) * (fg.mesh as QuadMesh).size.x * 0.5
+			if not is_equal_approx(float(n.get_meta("_last_hp", -1.0)), float(e.hp)):
+				n.set_meta("_last_hp", float(e.hp))
+				var fg: MeshInstance3D = n.get_meta("_n_fg")
+				var f: float = clampf(e.hp / e.max_hp, 0.0, 1.0)
+				fg.scale.x = maxf(f, 0.001)
+				fg.position.x = -(1.0 - f) * float(n.get_meta("_bar_w", 0.8)) * 0.5
 	var pdt := get_process_delta_time()
 	for p in sim.projectiles:
 		if not proj_nodes.has(p.id):
@@ -10451,10 +10492,8 @@ func _sync_visuals(alpha: float) -> void:
 				pn.look_at(newp + dv, Vector3.UP)
 		elif pn.has_meta("spin"):
 			pn.rotation += Vector3(8, 5, 0) * pdt
-	var units: Array = sim.towers.duplicate()
-	if sim.hero != null:
-		units.append(sim.hero)
-	for t in units:
+	for ti in sim.towers.size() + (1 if sim.hero != null else 0):
+		var t: Dictionary = sim.towers[ti] if ti < sim.towers.size() else sim.hero
 		if not tower_nodes.has(t.id):
 			continue
 		var tn: Node3D = tower_nodes[t.id]
@@ -10466,32 +10505,39 @@ func _sync_visuals(alpha: float) -> void:
 			yaw_node.rotation.y = lerp_angle(yaw_node.rotation.y, _yaw(fdir), 0.2)
 			if tn.has_meta("clip_face"):
 				_clip_face(tn, yaw_node)
-		_spin_flicker(tn, pdt, 0.0 if sim.tick < int(t.get("stun_until", 0)) else 9.0)
+		var t_stunned: bool = sim.tick < int(t.get("stun_until", 0))
+		_spin_flicker(tn, pdt, 0.0 if t_stunned else 9.0)
 		if tn.has_meta("anim"):
-			_hq_anim_tick(tn, sim.tick < int(t.get("stun_until", 0)))
+			_hq_anim_tick(tn, t_stunned)
 			if t.type == "oracle":
 				_oracle_vapour(tn, pdt)
 		if tn.has_meta("orb"):
 			var orb: Node3D = tn.get_meta("orb")
 			orb.scale = orb.scale.lerp(Vector3.ONE * (1.0 + 0.1 * sin(time_s * 4.0)), 0.1)
-		var zap: Node3D = tn.get_node_or_null("Zap")
-		var emp_on: bool = sim.tick < int(t.get("stun_until", 0))
-		if emp_on and zap == null:
+		var zap: Node3D = tn.get_meta("_n_zap") if tn.has_meta("_n_zap") else null
+		if t_stunned and zap == null:
 			zap = Node3D.new()
 			zap.name = "Zap"
 			tn.add_child(zap)
+			tn.set_meta("_n_zap", zap)
 			for k in 3:
 				_mi(_box(0.05, 0.05, 0.7), _mat("zap_arc", Color(0.5, 0.85, 1.0), {"emit": Color(0.4, 0.8, 1.0), "emit_e": 3.0, "unshaded": true}),
 					zap, Vector3(0, 1.0 + k * 0.35, 0), Vector3(0.3 * k, k * 1.2, 0.5))
 		if zap != null:
-			zap.visible = emp_on
-			if emp_on:
+			if zap.visible != t_stunned:
+				zap.visible = t_stunned
+			if t_stunned:
 				zap.rotation.y = time_s * 9.0
 				zap.scale = Vector3.ONE * (0.8 + 0.3 * absf(sin(time_s * 23.0)))
-		var buff: Sprite3D = tn.get_node("Buff")
-		buff.visible = t.get("buffed", false) and not t.get("is_hero", false) and t.id == selected and buff.texture != null
-		if buff.visible:
-			buff.position.y = 2.3 + 0.06 * sin(time_s * 3.0)
+		var buff: Sprite3D = tn.get_meta("_n_buff") if tn.has_meta("_n_buff") else tn.get_node_or_null("Buff")
+		if buff != null:
+			if not tn.has_meta("_n_buff"):
+				tn.set_meta("_n_buff", buff)
+			var show_buff: bool = t.get("buffed", false) and not t.get("is_hero", false) and t.id == selected and buff.texture != null
+			if buff.visible != show_buff:
+				buff.visible = show_buff
+			if show_buff:
+				buff.position.y = 2.3 + 0.06 * sin(time_s * 3.0)
 
 
 # =================================================================== input
@@ -10604,6 +10650,7 @@ func _tower_open(type: String) -> bool:
 
 ## Shop buttons: price for unlocked towers, Scrap cost for locked ones.
 func _refresh_shop() -> void:
+	_hud_gold = -999999
 	for type in shop_buttons:
 		var b: Button = shop_buttons[type]
 		var def: Dictionary = defs.towers[type]
@@ -13762,6 +13809,7 @@ func _first_visit() -> bool:
 
 
 func _show_tower_panel(id: int) -> void:
+	_hud_gold = -999999
 	var t = sim.get_unit(id)
 	if t == null:
 		_deselect()
@@ -13914,34 +13962,60 @@ func _fit_hero_button(ab_name: String) -> void:
 	btn_hero.add_theme_constant_override("outline_size", _outline_for(fsz))
 
 
+var _hud_gold := -999999
+var _hud_lives := -999999
+var _hud_wave_txt := ""
+var _hud_start_txt := ""
+var _hud_start_dis := false
+var _hud_sel_id := -999
+
+
 func _update_hud(delta: float) -> void:
-	hud_top.visible = started
-	hud_side.visible = started
-	btn_pause.visible = started
-	lbl_gold.text = str(sim.gold)
-	lbl_lives.text = str(sim.lives)
-	lbl_wave.text = ("%d/%d" % [sim.wave, sim.total_waves]) if not (sim.endless or sim.wave > sim.total_waves) else ("%d  ENDLESS" % sim.wave)
-	for type in shop_buttons:
-		shop_buttons[type].disabled = _tower_open(type) and sim.gold < sim.tower_cost(type)
-	var cards: Array = []
-	for c in up_box.get_children():
-		cards.append(c)
-		if c is HBoxContainer:
-			cards.append_array(c.get_children())
-	for b in cards:
-		if b is Button and b.has_meta("cost"):
-			var poor: bool = sim.gold < int(b.get_meta("cost"))
-			b.disabled = poor
-			b.modulate = Color(0.72, 0.72, 0.78) if poor else Color.WHITE
-			(b.get_meta("cost_lbl") as Label).add_theme_color_override("font_color", Color(1.0, 0.4, 0.35) if poor else Color(0.75, 1.0, 0.6))
+	if hud_top.visible != started:
+		hud_top.visible = started
+		hud_side.visible = started
+		btn_pause.visible = started
+	if sim.gold != _hud_gold or selected != _hud_sel_id:
+		var gold_changed := sim.gold != _hud_gold
+		_hud_gold = sim.gold
+		_hud_sel_id = selected
+		if gold_changed:
+			lbl_gold.text = str(sim.gold)
+			for type in shop_buttons:
+				shop_buttons[type].disabled = _tower_open(type) and sim.gold < sim.tower_cost(type)
+		if tower_box.visible:
+			for c in up_box.get_children():
+				var items: Array = c.get_children() if c is HBoxContainer else [c]
+				for b in items:
+					if b is Button and b.has_meta("cost"):
+						var poor: bool = sim.gold < int(b.get_meta("cost"))
+						if b.disabled != poor or not b.has_meta("_hud_poor"):
+							b.set_meta("_hud_poor", poor)
+							b.disabled = poor
+							b.modulate = Color(0.72, 0.72, 0.78) if poor else Color.WHITE
+							(b.get_meta("cost_lbl") as Label).add_theme_color_override("font_color", Color(1.0, 0.4, 0.35) if poor else Color(0.75, 1.0, 0.6))
+	if sim.lives != _hud_lives:
+		_hud_lives = sim.lives
+		lbl_lives.text = str(sim.lives)
+	var wtxt := ("%d/%d" % [sim.wave, sim.total_waves]) if not (sim.endless or sim.wave > sim.total_waves) else ("%d  ENDLESS" % sim.wave)
+	if wtxt != _hud_wave_txt:
+		_hud_wave_txt = wtxt
+		lbl_wave.text = wtxt
+	var stxt := ""
+	var sdis := false
 	if sim.can_start_wave():
-		btn_start.disabled = false
-		btn_start.text = ("START\nWAVE %d" if sim.enemies.is_empty() else "SEND\nWAVE %d") % (sim.wave + 1)
+		stxt = ("START\nWAVE %d" if sim.enemies.is_empty() else "SEND\nWAVE %d") % (sim.wave + 1)
 		if auto_t >= 0.0:
-			btn_start.text = "WAVE %d\nIN %d..." % [sim.wave + 1, int(ceil(auto_t / float(speed)))]
+			stxt = "WAVE %d\nIN %d..." % [sim.wave + 1, int(ceil(auto_t / float(speed)))]
 	else:
-		btn_start.disabled = true
-		btn_start.text = "WAVE %d" % sim.wave
+		sdis = true
+		stxt = "WAVE %d" % sim.wave
+	if sdis != _hud_start_dis:
+		_hud_start_dis = sdis
+		btn_start.disabled = sdis
+	if stxt != _hud_start_txt:
+		_hud_start_txt = stxt
+		btn_start.text = stxt
 	_update_hero_card()
 	if toast_t > 0.0:
 		toast_t -= delta
@@ -13951,7 +14025,7 @@ func _update_hud(delta: float) -> void:
 		var k := 1.6 - banner_t
 		banner.modulate.a = clampf(minf(k / 0.15, banner_t / 0.4), 0.0, 1.0)
 		banner.scale = Vector2.ONE * (1.0 + 0.25 * maxf(0.0, 0.15 - k) / 0.15)
-	else:
+	elif banner.modulate.a != 0.0:
 		banner.modulate.a = 0.0
 
 
@@ -15139,14 +15213,19 @@ func _refresh_key_hints() -> void:
 
 func _apply_settings() -> void:
 	_apply_audio_levels()
+	var gl := Progress.gfx_level()
 	if world_env != null:
-		world_env.glow_enabled = bool(Progress.setting("glow")) and Progress.gfx_level() == 0
+		world_env.glow_enabled = bool(Progress.setting("glow")) and gl == 0
 	if _sun_light != null:
-		_sun_light.shadow_enabled = Progress.gfx_level() == 0
+		_sun_light.shadow_enabled = gl == 0
 	# MSAA leaks memory in the Compatibility renderer on some Android GPUs (godot#97967): off on phones
-	var aa := Viewport.MSAA_2X if (Progress.gfx_level() == 0 and not OS.has_feature("mobile")) else Viewport.MSAA_DISABLED
+	var aa := Viewport.MSAA_2X if (gl == 0 and not OS.has_feature("mobile")) else Viewport.MSAA_DISABLED
 	if get_viewport().msaa_3d != aa:
 		get_viewport().msaa_3d = aa
+	# Render 3D at tiered resolution while keeping 2D HUD & text native-sharp (major GPU fill-rate win on phones/HiDPI)
+	var r3d := (0.85 if OS.has_feature("mobile") else 1.0) if gl == 0 else (0.80 if gl == 1 else 0.65)
+	if not is_equal_approx(get_viewport().scaling_3d_scale, r3d):
+		get_viewport().scaling_3d_scale = r3d
 	var sc := clampf(float(Progress.setting("ui_scale")), 0.8, 1.6)
 	if not is_equal_approx(get_tree().root.content_scale_factor, sc):
 		get_tree().root.content_scale_factor = sc

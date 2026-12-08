@@ -206,6 +206,14 @@ body {
 		</div>
 
 		<script>
+// Cap WebGL DPR at 2 (game-rules.md section 2): prevents 3x/4x phones from allocating oversized 3D framebuffers.
+(function () {
+	try {
+		if (window.devicePixelRatio && window.devicePixelRatio > 2) {
+			Object.defineProperty(window, 'devicePixelRatio', { value: 2, configurable: true });
+		}
+	} catch (e) {}
+}());
 // Track every AudioContext Godot creates and unlock audio on the first user gesture (desktop, Android, and iOS WKWebView).
 (function () {
 	const AC = window.AudioContext || window.webkitAudioContext;
