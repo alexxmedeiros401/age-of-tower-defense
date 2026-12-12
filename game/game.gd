@@ -2,6 +2,11 @@
 ## All game rules live in Sim; this file only reads sim state and sends player commands.
 extends Node3D
 
+const AgeUI := preload("res://game/age_ui.gd")
+var unit_art := preload("res://game/unit_art.gd").new()
+var stone_age := false
+var wave_preview: PanelContainer
+var preview_wave := -1
 const TICK := Sim.TICK
 const SIDEBAR_W := 420.0
 const MAX_STEPS_PER_FRAME := 12
@@ -128,6 +133,7 @@ var results_page := 0
 var results_summary := ""         # one line for the autowin test log
 var hero_xp_awarded := 0.0
 var title_screen: Control
+var title_art: TextureRect
 var map_select: Control
 var hero_card: PanelContainer
 var lbl_hero_name: Label
@@ -164,6 +170,7 @@ func _ready() -> void:
 		map_id = _menu_map()
 	map = Defs.load_map(map_id)
 	defs = Defs.load_all(map)
+	stone_age = _era() == "Stone Age"
 	var th_id: String = map.get("theme", "meadow")
 	theme = THEMES[th_id] if THEMES.has(th_id) else EraDecor.env(th_id)
 	sim = Sim.new()
@@ -212,6 +219,12 @@ func _ready() -> void:
 	elif Progress.current_map != "":
 		title_screen.visible = false
 		_start_game()
+	if Progress.save_notice != "":
+		var warning := AcceptDialog.new()
+		warning.title = "Saved progress"
+		warning.dialog_text = Progress.save_notice
+		add_child(warning)
+		warning.popup_centered()
 
 
 # =================================================================== helpers
@@ -237,6 +250,8 @@ func _inst(path: String) -> Node3D:
 				var m := mesh.surface_get_material(si) as BaseMaterial3D
 				if m != null and (mesh.surface_get_format(si) & Mesh.ARRAY_FORMAT_COLOR) != 0:
 					m.vertex_color_use_as_albedo = true
+	if path.begins_with("res://assets/towers/") or path.begins_with("res://assets/heroes/"):
+		unit_art.apply(model, path.get_file().get_basename(), Progress.gfx_level() >= 2)
 	return model
 
 
@@ -408,6 +423,12 @@ func _build_world() -> void:
 	gm.roughness = 1.0
 	gm.texture_filter = BaseMaterial3D.TEXTURE_FILTER_LINEAR_WITH_MIPMAPS_ANISOTROPIC
 	var gmat: Material = gm
+	if stone_age and map_id in ["mammoth_valley", "glacier_pass"]:
+		var painted := ShaderMaterial.new()
+		painted.shader = preload("res://game/shaders/stone_ground.gdshader")
+		painted.set_shader_parameter("ground", gm.albedo_texture)
+		painted.set_shader_parameter("snow", map_id == "glacier_pass")
+		gmat = painted
 	var lava_path := "res://assets/textures/ground_%s_lava.png" % map_id
 	if Packs.has(lava_path):
 		# v0.9.21: the painted lava (cracks, molten pools) glows and flows (tools/lava_mask.py makes the mask)
@@ -415,7 +436,7 @@ func _build_world() -> void:
 		lg.shader = load("res://game/shaders/ground_lava.gdshader")
 		lg.set_shader_parameter("ground", gm.albedo_texture)
 		lg.set_shader_parameter("lava_mask", load(lava_path))
-		lg.set_shader_parameter("tint", gm.albedo_color)
+		lg.set_shader_parameter("tint", Color(1.0, 0.91, 0.79) if stone_age else gm.albedo_color)
 		gmat = lg
 	var water_path := "res://assets/textures/ground_%s_water.png" % map_id
 	if Packs.has(water_path):
@@ -546,6 +567,14 @@ func _style2_env(env: Environment, sun: DirectionalLight3D) -> void:
 		env.ambient_light_color = Color(0.7, 0.8, 1.0)
 		env.ambient_light_energy = 0.44
 		sun.light_color = Color(1.0, 0.91, 0.78)
+	if stone_age:
+		# Leave room for detail in pale robots, snow and the lit edges of the cave.
+		sun.light_energy *= 0.82
+		env.tonemap_exposure *= 0.95
+		env.adjustment_saturation = 1.08
+		if th == "volcano":
+			env.ambient_light_color = Color(0.86, 0.81, 0.95)
+			sun.light_color = Color(1.0, 0.84, 0.69)
 	sun.rotation_degrees = Vector3(-52, -36, 0)
 	sun.shadow_opacity = 0.8
 
@@ -573,11 +602,11 @@ func _frame_camera() -> void:
 	var side_frac := SIDEBAR_W / maxf(vp.x, 1.0)
 	if attract:
 		side_frac = 600.0 / maxf(vp.x, 1.0)    # the main-menu column sits on the left
-	var need_w := 33.4   # road start (-15.6) to just past the base gate (~17.8)
+	var need_w := 36.0    # leave the whole portal in view
 	var need_h := 18.6 * sin(deg_to_rad(PITCH)) + 2.6
 	cam.size = maxf(need_h, need_w / (aspect * (1.0 - side_frac)))
 	var view_w := cam.size * aspect
-	var target := Vector3(view_w * side_frac * 0.5 + 1.1, 0, 0.6)
+	var target := Vector3(view_w * side_frac * 0.5 + 0.45, 0, 0.6)
 	if attract:
 		target.x = -view_w * side_frac * 0.5 + 1.1
 	var back := Vector3(0, sin(deg_to_rad(PITCH)), cos(deg_to_rad(PITCH))) * 60.0
@@ -661,6 +690,9 @@ func _build_portal(p: Vector2, dir: Vector2, pi := 0) -> Node3D:
 	n.position = _v3(p)
 	add_child(n)
 	n.transform.basis = Basis.looking_at(Vector3(dir.x, 0, dir.y))   # -Z points down the path
+	if absf(dir.x) > 0.9:
+		# Show the mouth of a side-on portal without moving its spawn point.
+		n.transform.basis = Basis.looking_at(Vector3(dir.x, 0, 0.86).normalized())
 	var steel := _mat("portal_steel", Color(0.22, 0.24, 0.3), {"metal": 0.8, "rough": 0.35})
 	var dark := _mat("portal_dark", Color(0.1, 0.1, 0.13), {"metal": 0.5, "rough": 0.5})
 	var cyan := _mat("portal_cyan", Color(0.4, 0.95, 1.0), {"emit": Color(0.25, 0.85, 1.0), "emit_e": 3.0})
@@ -2485,6 +2517,14 @@ func _build_decor_v2() -> void:
 			continue
 		var cs: float = float(dt.get("cover_s", 0.6 if dt.kit != "stone_decor" else 1.0))
 		put.call(_pick_weighted(dt.cover, r), p3, r.randf_range(0.8, 1.3) * cs, r.randf() * TAU)
+	if stone_age and map.theme != "volcano" and Progress.gfx_level() == 0:
+		# Continue existing instanced scenery beyond the buildable strip on taller displays.
+		for edge in [-1, 1]:
+			for i in 16:
+				var x := -17.0 + i * 2.3 + r.randf_range(-1.0, 1.0)
+				var z: float = edge * r.randf_range(13.6, 15.8)
+				var prop := "Pine_A" if i % 3 == 0 else "Pine_B"
+				put.call(prop, Vector2(x, z), r.randf_range(0.78, 1.45), r.randf() * TAU)
 	for nm in batches:
 		_decor_batch(nm, batches[nm], not (nm in ["Tuft", "Flowers"]))
 	if str(map.get("theme", "")) == "coast":
@@ -2492,7 +2532,7 @@ func _build_decor_v2() -> void:
 
 
 func _build_cave_v2(p: Vector2) -> void:
-	var n := _decor_single("Cave", _v3(p) + Vector3(0.1, 0, 0), 0.0, 0.95)
+	var n := _decor_single("Cave", _v3(p) + Vector3(0.1, 0, 0), 0.48 if stone_age else 0.0, 0.95)
 	var fire_pos := Vector3(-1.6, 0, 1.75)
 	# the hearth: three kit logs crossed in a ring of kit stones
 	for k in 3:
@@ -2502,7 +2542,7 @@ func _build_cave_v2(p: Vector2) -> void:
 		var a := TAU * k / 7.0
 		_decor_single("Rock_B", fire_pos + Vector3(cos(a) * 0.46, 0.0, sin(a) * 0.46), a * 1.7, 0.16, n)
 	_campfire(n, fire_pos)
-	_ambient_fx(n.position + fire_pos)
+	_ambient_fx(n.transform * fire_pos)
 
 
 # ---------------------------------------------------------------- baked scenery (eras 2-10)
@@ -3257,7 +3297,7 @@ func _hq_outline(model: Node3D) -> void:
 		if m.mesh == null or str(m.name) in ["FlickerTorch", "GrassBlades", "Flowers"] or str(m.name).begins_with("Glow") or str(m.name).begins_with("Bubble"):
 			continue
 		for si in m.mesh.get_surface_count():
-			var mat := m.mesh.surface_get_material(si) as BaseMaterial3D
+			var mat := m.get_active_material(si)
 			if mat == null or mat.next_pass != null:
 				continue
 			if _hq_outline_mat == null:
@@ -3414,6 +3454,18 @@ func _add_unit_deco(n: Node3D) -> void:
 	n.add_child(buff)
 
 
+func _unit_rim(parent: Node3D, radius: float, hero := false) -> void:
+	var ring := TorusMesh.new()
+	ring.inner_radius = radius - 0.11
+	ring.outer_radius = radius
+	ring.rings = 32
+	ring.ring_segments = 5
+	var color := AgeUI.GOLD if hero else AgeUI.AQUA
+	var mat := _mat("hero_rim" if hero else "ally_rim", color, {"unshaded": true})
+	var rim := _mi(ring, mat, parent, Vector3(0, 0.105, 0))
+	rim.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+
+
 func _spawn_tower_node(t: Dictionary) -> void:
 	var n := _make_tower_visual(t.type)
 	n.position = _v3(t.pos)
@@ -3435,6 +3487,7 @@ func _spawn_hero_node() -> void:
 	n.position = _v3(h.pos)
 	add_child(n)
 	_add_unit_deco(n)
+	_unit_rim(n, 1.13, true)
 	tower_nodes[h.id] = n
 	_ring_fx(_v3(h.pos, 0.2), 1.6, C_GOLD, 0.6)
 	_dust_fx(_v3(h.pos, 0.2), 10, 1.0)
@@ -3461,13 +3514,8 @@ func _refresh_tower_node(t: Dictionary) -> void:
 	elif t.type == "ballista" and n.has_meta("anim"):
 		_ballista_ammo(n, str(t.stats.get("dtype", "")) == "fire")
 	var r: float = float(defs.towers[t.type].get("model_scale", 0.56)) * 1.62
-	if t.level >= 3:
-		var tor := TorusMesh.new()
-		tor.inner_radius = r - 0.06
-		tor.outer_radius = r
-		tor.rings = 28
-		tor.ring_segments = 4
-		_mi(tor, _mat("ring_" + t.branch, col, {"emit": col, "emit_e": 1.4}), deco, Vector3(0, 0.08, 0))
+	_unit_rim(deco, r)
+
 	for i in t.level:
 		var a: float = PI * 0.5 + (i - (t.level - 1) * 0.5) * 0.3
 		_mi(_sph(0.075, 8), _mat("pip_" + t.branch, col, {"emit": col, "emit_e": 1.6}), deco,
@@ -3541,7 +3589,7 @@ func _make_robot(type: String) -> Node3D:
 		var tag := Label3D.new()
 		tag.text = str(d.name)
 		tag.font = FONT
-		tag.font_size = 80
+		tag.font_size = 60
 		tag.outline_size = 18
 		tag.pixel_size = 0.011
 		tag.modulate = Color(1, 0.35, 0.3)
@@ -3582,9 +3630,10 @@ func _make_robot(type: String) -> Node3D:
 	root.add_child(bar)
 	var bw := 2.0 if d.get("boss", false) else 0.8
 	var q := QuadMesh.new()
-	q.size = Vector2(bw, 0.22 if d.get("boss", false) else 0.12)
+	q.size = Vector2(bw, 0.22 if d.get("boss", false) else 0.16)
 	_mi(q, _mat("bar_bg", Color(0.08, 0.04, 0.04), {"unshaded": true, "billboard": true, "nodepth": true}), bar)
-	var fgm := _mat("bar_fg", Color(0.4, 1.0, 0.3), {"unshaded": true, "billboard": true, "nodepth": true})
+	var health_color := Color("#ff5041")
+	var fgm := _mat("bar_fg", health_color, {"unshaded": true, "billboard": true, "nodepth": true})
 	fgm.render_priority = 3      # always on top of its dark background (same depth = flicker)
 	var fg := _mi(q, fgm, bar, Vector3.ZERO)
 	fg.name = "Fg"
@@ -5212,7 +5261,7 @@ func _process(delta: float) -> void:
 		return
 	_auto_start(delta)
 	_attract_tick()
-	if (started or attract) and sim.state != "lost":
+	if (started or attract) and not sim.match_over():
 		accum += delta * speed
 		var steps := 0
 		while accum >= TICK and steps < MAX_STEPS_PER_FRAME:
@@ -5247,7 +5296,7 @@ func _auto_start(delta: float) -> void:
 	if sim.can_start_wave() and sim.enemies.is_empty() and (sim.wave < sim.total_waves or sim.endless):
 		if auto_t < 0.0:
 			auto_t = 2.0
-		auto_t -= delta * speed
+		auto_t -= delta
 		if auto_t <= 0.0:
 			auto_t = -1.0
 			sim.start_wave()
@@ -10385,6 +10434,8 @@ func _sync_visuals(alpha: float) -> void:
 			var f: float = clampf(e.hp / e.max_hp, 0.0, 1.0)
 			fg.scale.x = maxf(f, 0.001)
 			fg.position.x = -(1.0 - f) * (fg.mesh as QuadMesh).size.x * 0.5
+		else:
+			bar.visible = false
 	var pdt := get_process_delta_time()
 	for p in sim.projectiles:
 		if not proj_nodes.has(p.id):
@@ -10487,12 +10538,17 @@ func _notification(what: int) -> void:
 			_set_paused(true)
 
 
+func _battle_input_blocked() -> bool:
+	return not started or paused or detail_open > 0 or overlay.visible or sim.match_over()
+
+
 func _unhandled_input(event: InputEvent) -> void:
-	if not started:
+	if not started or detail_open > 0 or overlay.visible:
 		return
 	if event is InputEventKey and event.pressed and not event.echo and event.keycode in [KEY_ESCAPE, KEY_P]:
 		if paused:
 			if settings_panel.visible:
+				Progress.save()
 				settings_panel.visible = false
 			else:
 				_set_paused(false)
@@ -10569,20 +10625,27 @@ func _tower_open(type: String) -> bool:
 	return test_mode or attract or Progress.tower_unlocked(type)
 
 
+func _fit_shop() -> void:
+	if not is_instance_valid(side_scroll) or shop_buttons.is_empty():
+		return
+	var gap := shop_box.get_theme_constant("separation")
+	var space := side_scroll.size.y - (shop_buttons.size() - 1) * gap
+	if lbl_scrap.visible:
+		space -= lbl_scrap.get_combined_minimum_size().y + gap
+	var height := clampi(floori(space / shop_buttons.size()), 74, 110)
+	for b in shop_buttons.values():
+		b.custom_minimum_size.y = height
+
+
 ## Shop buttons: price for unlocked towers, Scrap cost for locked ones.
 func _refresh_shop() -> void:
+	var next_type := Progress.next_unlock(_era())
 	for type in shop_buttons:
 		var b: Button = shop_buttons[type]
-		var def: Dictionary = defs.towers[type]
-		if _tower_open(type):
-			b.text = "%s\n%d gold" % [def.name, sim.tower_cost(type)]
-			b.self_modulate = Color.WHITE
-		elif Progress.next_unlock(_era()) == type:
-			b.text = "%s\nUNLOCK: %d scrap" % [def.name, Progress.tower_scrap_cost(type)]
-			b.self_modulate = Color(0.55, 0.55, 0.6)
-		else:
-			b.text = "%s\nLOCKED" % def.name
-			b.self_modulate = Color(0.4, 0.4, 0.45)
+		var unlocked := _tower_open(type)
+		var next: bool = next_type == type
+		var price := sim.tower_cost(type) if unlocked else Progress.tower_scrap_cost(type)
+		AgeUI.price(b, unlocked, next, price)
 	if lbl_scrap != null:
 		lbl_scrap.text = "SCRAP: %d    TECH: +%d%% DAMAGE" % [Progress.scrap(_era()), int(round((sim.tech_mult - 1.0) * 100))]
 		lbl_scrap.visible = not test_mode
@@ -10608,7 +10671,7 @@ func _try_unlock(type: String) -> void:
 
 
 func _begin_placing(type: String) -> void:
-	if Time.get_ticks_msec() < _pd_block_until:
+	if _battle_input_blocked() or Time.get_ticks_msec() < _pd_block_until:
 		return
 	if type != HERO_PLACING and not _tower_open(type):
 		_try_unlock(type)
@@ -10618,24 +10681,20 @@ func _begin_placing(type: String) -> void:
 	if placing == type:
 		_cancel_placing()
 		return
-	var r := 0.0
 	var foot := 0.0
 	if type == HERO_PLACING:
-		r = float(sim.hero_def.base.range)
 		foot = sim.hero_footprint()
 	else:
 		if sim.gold < sim.tower_cost(type):
 			_toast("Not enough gold", Color(1, 0.45, 0.4))
 			_sfx("error", -4.0, 0.0)
 			return
-		r = float(defs.towers[type].base.range)
 		foot = sim.footprint_of(type)
 	placing = type
 	for c in ghost.get_children():
 		if c != ghost_range and c != ghost_foot:
 			c.queue_free()
 	ghost.add_child(_make_hero_visual(sim.hero_id) if type == HERO_PLACING else _make_tower_visual(type))
-	ghost_range.scale = Vector3(r, 1, r)
 	ghost_foot.scale = Vector3(foot, 1, foot)
 	ghost.visible = true
 	_pc_pos = Vector2.INF
@@ -10657,6 +10716,8 @@ func _move_ghost(p: Vector2) -> void:
 	if p == Vector2.INF or placing == "":
 		return
 	ghost.position = _v3(p)
+	var r := sim.placement_range(placing, p, placing == HERO_PLACING)
+	ghost_range.scale = Vector3(r, 1, r)
 	var err := sim.hero_placement_error(p) if placing == HERO_PLACING else sim.placement_error(placing, p)
 	ghost_foot.material_override = _mat("foot_ok", Color(0.2, 1, 0.3, 0.45), {"unshaded": true}) if err == "" \
 		else _mat("foot_bad", Color(1, 0.2, 0.2, 0.55), {"unshaded": true})
@@ -10712,7 +10773,7 @@ func _card_at(pos: Vector2) -> String:
 		return ""
 	for type in shop_buttons:
 		var b: Button = shop_buttons[type]
-		if b.is_visible_in_tree() and b.get_global_rect().has_point(pos) and _tower_open(type) and sim.gold >= sim.tower_cost(type):
+		if side_scroll.get_global_rect().has_point(pos) and b.is_visible_in_tree() and b.get_global_rect().has_point(pos) and _tower_open(type) and sim.gold >= sim.tower_cost(type):
 			# the "?" info button on the card keeps working
 			for c in b.get_children():
 				if c is Button and (c as Button).get_global_rect().has_point(pos):
@@ -10725,7 +10786,7 @@ func _card_at(pos: Vector2) -> String:
 
 ## Builds the current placement at gp. Returns true if it was built.
 func _commit_place(gp: Vector2) -> bool:
-	if placing == "" or gp == Vector2.INF:
+	if _battle_input_blocked() or placing == "" or gp == Vector2.INF:
 		return false
 	if placing == HERO_PLACING:
 		var herr := sim.hero_placement_error(gp)
@@ -10753,11 +10814,18 @@ func _commit_place(gp: Vector2) -> bool:
 ## DRAG mode, seen in _input before the GUI: press on a card arms it, moving past a few pixels picks the
 ## tower up, letting go over the map builds it (over the sidebar cancels).
 func _place_drag_input(event: InputEvent) -> bool:
-	if not started or paused or _place_mode() != 1:
+	if _battle_input_blocked():
+		_pd_type = ""
+		_pd_active = false
+		_pc_drag = false
+		return false
+	if _place_mode() != 1:
 		return false
 	if event is InputEventMouseButton and (event as InputEventMouseButton).button_index == MOUSE_BUTTON_LEFT:
 		var mb := event as InputEventMouseButton
 		if mb.pressed:
+			# A new physical press cannot be the previous drag's trailing button signal.
+			_pd_block_until = 0
 			_pd_type = _card_at(mb.position)
 			_pd_start = mb.position
 			_pd_active = false
@@ -10855,14 +10923,14 @@ func _deselect() -> void:
 
 
 func _on_start_pressed() -> void:
-	if not started:
+	if _battle_input_blocked():
 		return
 	if sim.start_wave():
 		_sfx("click", -6.0)
 
 
 func _on_hero_button() -> void:
-	if not started or Time.get_ticks_msec() < _pd_block_until:
+	if _battle_input_blocked() or Time.get_ticks_msec() < _pd_block_until:
 		return
 	if sim.hero == null:
 		_begin_placing(HERO_PLACING)
@@ -10871,6 +10939,8 @@ func _on_hero_button() -> void:
 		_handle_events()
 	elif not sim.ability_unlocked():
 		_toast("%s unlocks at rank %d (your hero ranks up during the match)" % [sim.hero_def.ability.name, int(sim.hero_def.ability.get("unlock", 3))], C_TEXT)
+	elif sim.hero.ability_cd <= 0.0:
+		_toast("No targets in range", C_TEXT)
 	else:
 		_toast("%s is recharging" % sim.hero_def.ability.name, C_TEXT)
 
@@ -11058,6 +11128,38 @@ func _icon(tex: Texture2D, size := 52) -> TextureRect:
 	return r
 
 
+## The preview is information only. Never generate an Endless wave here or advance the sim RNG.
+func _refresh_wave_preview() -> void:
+	if wave_preview == null or preview_wave == sim.wave:
+		return
+	preview_wave = sim.wave
+	for child in wave_preview.get_children():
+		wave_preview.remove_child(child)
+		child.queue_free()
+	wave_preview.visible = sim.wave < sim.total_waves
+	if not wave_preview.visible:
+		return
+	var counts := {}
+	for group in defs.waves[sim.wave]:
+		counts[group.type] = counts.get(group.type, 0) + int(group.count)
+	var row := HBoxContainer.new()
+	row.alignment = BoxContainer.ALIGNMENT_CENTER
+	row.add_theme_constant_override("separation", 8)
+	wave_preview.add_child(row)
+	row.add_child(_label("UP NEXT" if counts.size() < 4 else "NEXT", 18, AgeUI.GOLD, 4))
+	var size := 42 if counts.size() < 4 else 32
+	for type in counts:
+		var tile := VBoxContainer.new()
+		tile.add_theme_constant_override("separation", 0)
+		var art := AgeUI.portrait(_icon_tex(type), size)
+		tile.add_child(art)
+		var count := _label("×%d" % counts[type], 15, C_TEXT, 4)
+		count.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+		tile.add_child(count)
+		tile.tooltip_text = "%s × %d" % [defs.enemies[type].name, counts[type]]
+		row.add_child(tile)
+
+
 func _build_hud() -> void:
 	var ui_theme := Theme.new()
 	ui_theme.default_font = FONT
@@ -11078,10 +11180,20 @@ func _build_hud() -> void:
 	layer.add_child(root)
 	ui_root = root
 
+	var shade := ColorRect.new()
+	shade.set_anchors_preset(Control.PRESET_FULL_RECT)
+	shade.offset_right = -SIDEBAR_W
+	shade.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	shade.material = _shader_mat(AgeUI.EDGE_SHADE)
+	root.add_child(shade)
+
 	# --- top-left stat bar
 	var top := PanelContainer.new()
 	hud_top = top
-	top.add_theme_stylebox_override("panel", _kit_sb("ui_card", 30, Vector4(20, 8, 24, 8), Color(1, 1, 1, 0.95)))     # v0.9.92
+	var panel := AgeUI.frame(AgeUI.INK, AgeUI.BRASS, 32, 4)
+	panel.content_margin_left = 19
+	panel.content_margin_right = 22
+	top.add_theme_stylebox_override("panel", panel)
 	top.position = Vector2(20, 16)
 	root.add_child(top)
 	var hb := HBoxContainer.new()
@@ -11095,7 +11207,7 @@ func _build_hud() -> void:
 	lbl_lives = _label("", 40, Color(1, 0.55, 0.5))
 	lbl_lives.custom_minimum_size.x = 82
 	hb.add_child(lbl_lives)
-	hb.add_child(_icon(ICON_WAVE))
+	hb.add_child(_label("WAVE", 28, Color("#f9e9d1")))
 	lbl_wave = _label("", 40, Color(0.88, 0.94, 1))
 	hb.add_child(lbl_wave)
 
@@ -11110,13 +11222,16 @@ func _build_hud() -> void:
 	btn_pause.tooltip_text = "Pause (Esc)"
 	btn_pause.pressed.connect(func():
 		_sfx("click", -6.0)
-		_set_paused(true))
+		if not _battle_input_blocked():
+			_set_paused(true))
 	root.add_child(btn_pause)
 
 	# --- right sidebar
 	var side := PanelContainer.new()
 	hud_side = side
-	side.add_theme_stylebox_override("panel", _kit_sb("ui_panel", 72, Vector4(18, 22, 16, 20)))     # v0.9.92: the kit frame
+	var surround := AgeUI.frame(Color("#081224"), AgeUI.BRASS, 38, 5)
+	surround.set_content_margin_all(16)
+	side.add_theme_stylebox_override("panel", surround)
 	side.anchor_left = 1.0
 	side.anchor_right = 1.0
 	side.anchor_bottom = 1.0
@@ -11126,7 +11241,8 @@ func _build_hud() -> void:
 	var col := VBoxContainer.new()
 	col.add_theme_constant_override("separation", 10)
 	side.add_child(col)
-	var era := _label(_era().to_upper() + "  -  " + str(map.name) + ("   T%d" % Progress.timeline() if Progress.timeline() > 1 else ""), 22, C_GOLD)
+	var era := _label(str(map.name).to_upper() + ("   T%d" % Progress.timeline() if Progress.timeline() > 1 else ""), 32, Color("#ffefcc"))
+	_fit_caption(era, 376)
 	era.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	era.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	era.custom_minimum_size.x = 10
@@ -11134,12 +11250,12 @@ func _build_hud() -> void:
 
 	# hero card
 	hero_card = PanelContainer.new()
-	hero_card.add_theme_stylebox_override("panel", _card_sb("card", 12))
+	hero_card.add_theme_stylebox_override("panel", AgeUI.frame(AgeUI.INK, AgeUI.GOLD))
 	col.add_child(hero_card)
 	var hrow := HBoxContainer.new()
 	hrow.add_theme_constant_override("separation", 10)
 	hero_card.add_child(hrow)
-	hrow.add_child(_icon(_face_tex(sim.hero_id), 72))
+	hrow.add_child(AgeUI.portrait(_face_tex(sim.hero_id), 84))
 	var hcol := VBoxContainer.new()
 	hcol.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	hcol.add_theme_constant_override("separation", 2)
@@ -11175,7 +11291,7 @@ func _build_hud() -> void:
 	mid.add_theme_constant_override("separation", 10)
 	side_scroll.add_child(mid)
 	shop_box = VBoxContainer.new()
-	shop_box.add_theme_constant_override("separation", 10)
+	shop_box.add_theme_constant_override("separation", 7)
 	shop_box.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	mid.add_child(shop_box)
 	lbl_scrap = _label("", 22, Color(0.75, 0.85, 0.95), 6)
@@ -11187,13 +11303,9 @@ func _build_hud() -> void:
 		var def: Dictionary = defs.towers[type]
 		var c := Color(def.color[0], def.color[1], def.color[2])
 		var b := _button("", c.lerp(Color(0.17, 0.27, 0.45), 0.35), 26)
-		_skin_card_button(b, "card", Vector4(12, 8, 70, 8))        # v0.9.92: each tower on a kit card
-		b.set_meta("col", c.lerp(Color(0.1, 0.16, 0.3), 0.45))
-		b.icon = _icon_tex(type)
-		b.expand_icon = true
-		b.add_theme_constant_override("icon_max_width", 92)
-		b.alignment = HORIZONTAL_ALIGNMENT_LEFT
-		b.custom_minimum_size = Vector2(0, 112)
+		var title := _label(str(def.name), 22, C_TEXT, 4)
+		_fit_caption(title, 205)
+		AgeUI.tower_card(b, _icon_tex(type), title, _label("", 19, AgeUI.GOLD, 4))
 		b.tooltip_text = "%s  [%d]\n%s" % [def.lineage, i + 1, def.desc]
 		b.pressed.connect(_begin_placing.bind(type))
 		shop_box.add_child(b)
@@ -11208,6 +11320,8 @@ func _build_hud() -> void:
 			_sfx("click")
 			_tower_detail(type))
 		b.add_child(info)
+	side_scroll.resized.connect(_fit_shop)
+	lbl_scrap.visibility_changed.connect(_fit_shop)
 	_refresh_shop()
 
 	tower_box = VBoxContainer.new()
@@ -11276,6 +11390,11 @@ func _build_hud() -> void:
 			_handle_events()
 			_deselect())
 	tower_actions.add_child(btn_sell)
+
+	wave_preview = PanelContainer.new()
+	wave_preview.add_theme_stylebox_override("panel", AgeUI.frame(AgeUI.INK, Color("#977246"), 18, 2))
+	col.add_child(wave_preview)
+	_refresh_wave_preview()
 
 	var ctrl := HBoxContainer.new()
 	ctrl.add_theme_constant_override("separation", 8)
@@ -11377,6 +11496,11 @@ func _map_entry(mid: String) -> Dictionary:
 
 
 func _start_attract() -> void:
+	if title_art != null:
+		# The illustrated title covers the world. Keep the menu music without playing an invisible battle.
+		if music != null:
+			music.play()
+		return
 	attract = true
 	_apply_tech()
 	sim.lives = 999999
@@ -11706,16 +11830,92 @@ func _currency_pill(icon: Texture2D, text: String, col: Color, plus_cb := Callab
 	return root
 
 
+func _fit_caption(label: Label, width: float) -> void:
+	var size := label.get_theme_font_size("font_size")
+	while size > 15 and FONT.get_string_size(label.text, HORIZONTAL_ALIGNMENT_LEFT, -1, size).x > width:
+		size -= 1
+	label.add_theme_font_size_override("font_size", size)
+
+
+func _campaign_navigation(row: HBoxContainer, hid: String, cm: String, era: String, tower_badge: bool, hero_badge: bool, stars: int) -> void:
+	var types := Progress.era_towers(era)
+	var tower_icon := _icon_tex(str(types[0])) if not types.is_empty() else ICON_GOLD
+	row.offset_top = -185
+	row.offset_bottom = -27
+	row.add_theme_constant_override("separation", 25)
+	var maps := func():
+		title_screen.visible = false
+		map_select.visible = true
+	var actions := [
+		["TOWERS", AgeUI.portrait(tower_icon, 110), tower_badge, func(): _open_workshop("")],
+		["HEROES", AgeUI.portrait(_face_tex(hid), 110), hero_badge, func(): _open_heroes()],
+		["UPGRADES", _icon(_res("res://assets/ui/mm_upgrade.png"), 96), Progress.points_free() > 0, func(): _open_legacy()],
+		["MAPS", _icon(_res("res://assets/ui/mm_map.png"), 96), Progress.new_age() != "", maps],
+	]
+	for action in actions:
+		var b := _menu_button("", AgeUI.INK, action[3])
+		AgeUI.nav(b, action[1], _label(action[0], 31, Color("#ffefd1"), 6), action[2])
+		row.add_child(b)
+	var play := _menu_button("", Color("#18b57f"), func():
+		Progress.current_map = cm
+		Packs.travel())
+	play.custom_minimum_size = Vector2(450, 158)
+	play.add_theme_stylebox_override("normal", AgeUI.frame(Color("#008964"), AgeUI.GOLD, 60, 7))
+	play.add_theme_stylebox_override("hover", AgeUI.frame(Color("#05aa77"), Color("#fff28a"), 60, 7))
+	play.add_theme_stylebox_override("pressed", AgeUI.frame(Color("#05684f"), AgeUI.AQUA, 60, 7))
+	AgeUI.gloss(play, 60.0)
+	var triangle := _icon(ICON_PLAY, 84)
+	triangle.position = Vector2(38, 37)
+	triangle.size = triangle.custom_minimum_size
+	triangle.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	play.add_child(triangle)
+	var heading := _label("PLAY", 73, Color.WHITE, 10)
+	heading.position = Vector2(127, 8)
+	heading.size = Vector2(260, 85)
+	heading.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	heading.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	play.add_child(heading)
+	var map_name := _label(str(_map_entry(cm).name), 32, Color("#fff4d7"), 6)
+	_fit_caption(map_name, 310)
+	map_name.position = Vector2(89, 94)
+	map_name.size = Vector2(320, 44)
+	map_name.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	map_name.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	play.add_child(map_name)
+	row.add_child(play)
+	row.move_child(play, 2)
+	var badge := "NEW  " if Progress.new_age() == era else ""
+	var progress := _menu_button("%s%s     %d / %d      ★ %d" % [badge, era.to_upper(), map_order.find(cm) + 1, map_order.size(), stars], AgeUI.INK, maps, 55, 23)
+	progress.tooltip_text = "Age %d of %d · %d / %d stars" % [_eras().find(era) + 1, _eras().size(), stars, map_order.size() * 3]
+	AgeUI.style_card(progress)
+	progress.set_anchors_preset(Control.PRESET_CENTER_BOTTOM)
+	progress.offset_left = -255
+	progress.offset_right = 255
+	progress.offset_top = -251
+	progress.offset_bottom = -196
+	title_screen.add_child(progress)
+
+
 func _build_main_menu(root: Control) -> void:
 	title_screen = Control.new()
 	title_screen.set_anchors_preset(Control.PRESET_FULL_RECT)
 	title_screen.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	root.add_child(title_screen)
+	var era_now := str(_map_entry(_menu_map()).get("era", "Stone Age"))
+	var art_path := "res://assets/ui/titles/%s.webp" % era_now.to_snake_case()
+	if Progress.current_map.is_empty() and not test_mode and Packs.has(art_path):
+		title_art = TextureRect.new()
+		title_art.texture = _res(art_path)
+		title_art.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+		title_art.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_COVERED
+		title_art.set_anchors_preset(Control.PRESET_FULL_RECT)
+		title_art.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		title_screen.add_child(title_art)
 	# dark bands top and bottom so the UI reads over the living 3D hub
 	for top in [true, false]:
 		var gt := GradientTexture2D.new()
 		var gr := Gradient.new()
-		gr.set_color(0, Color(0.04, 0.02, 0.06, 0.78))
+		gr.set_color(0, Color(0.04, 0.02, 0.06, 0.15 if title_art != null and top else 0.78))
 		gr.set_color(1, Color(0.04, 0.02, 0.06, 0.0))
 		gt.gradient = gr
 		gt.fill_from = Vector2(0, 0) if top else Vector2(0, 1)
@@ -11733,7 +11933,6 @@ func _build_main_menu(root: Control) -> void:
 			tr.anchor_bottom = 1.0
 			tr.offset_top = -330
 		title_screen.add_child(tr)
-	var era_now := str(_map_entry(_menu_map()).get("era", "Stone Age"))
 	var hid := Progress.hero()
 	if not defs.heroes.heroes.has(hid):
 		hid = "ugo"
@@ -11799,13 +11998,20 @@ func _build_main_menu(root: Control) -> void:
 	logo.pivot_offset = Vector2(330, 132)
 	logo.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	title_screen.add_child(logo)
+	var fit_logo := func():
+		var room := clampf(title_screen.size.x - 956.0, 425.0, 660.0)
+		logo.offset_left = -room * 0.5
+		logo.offset_right = room * 0.5
+		logo.offset_bottom = room * 0.4
+	title_screen.resized.connect(fit_logo)
+	fit_logo.call()
 	# (v0.9.32, Alexx: the logo stays still too; it used to bob 10 px up and down)
 	# ---- top right: currencies
 	var cur := VBoxContainer.new()
 	cur.anchor_left = 1.0
 	cur.anchor_right = 1.0
-	cur.offset_left = -336
-	cur.offset_right = -20
+	cur.offset_left = -458
+	cur.offset_right = -142
 	cur.offset_top = 16
 	cur.add_theme_constant_override("separation", 8)
 	cur.mouse_filter = Control.MOUSE_FILTER_IGNORE
@@ -11815,12 +12021,11 @@ func _build_main_menu(root: Control) -> void:
 	var sl := _label("%s SCRAP" % era_now.to_upper(), 17, Color(0.82, 0.86, 0.92), 6)
 	sl.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
 	cur.add_child(sl)
-	# ---- left column: settings, quit
+	# Settings and exit sit beside the currency counters.
 	var lcol := VBoxContainer.new()
-	lcol.anchor_top = 0.5
-	lcol.anchor_bottom = 0.5
-	lcol.offset_left = 22
-	lcol.offset_top = -150
+	lcol.set_anchors_preset(Control.PRESET_TOP_RIGHT)
+	lcol.offset_left = -128
+	lcol.offset_top = 16
 	lcol.add_theme_constant_override("separation", 14)
 	lcol.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	title_screen.add_child(lcol)
@@ -11829,57 +12034,22 @@ func _build_main_menu(root: Control) -> void:
 	if OS.has_feature("pc"):
 		lcol.add_child(_medallion(_res("res://assets/ui/mm_door.png"), "", Color(0.45, 0.55, 0.72), Color(0.12, 0.17, 0.3), 112,
 			func(): get_tree().quit(), {"icon_frac": 0.62, "phase": 0.6}))
-	# ---- right column: age badge, new timeline
-	var rcol := VBoxContainer.new()
-	rcol.anchor_left = 1.0
-	rcol.anchor_right = 1.0
-	rcol.anchor_top = 0.5
-	rcol.anchor_bottom = 0.5
-	rcol.offset_left = -262
-	rcol.offset_right = -22
-	rcol.offset_top = -160
-	rcol.alignment = BoxContainer.ALIGNMENT_BEGIN
-	rcol.add_theme_constant_override("separation", 14)
-	rcol.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	title_screen.add_child(rcol)
 	var stars := 0
 	for mid in map_order:
 		stars += Progress.stars(mid)
-	var age := _nine("res://assets/ui/mm_panel.png", [60, 60, 60, 60], Vector2(240, 150), 0.62)
-	var av := VBoxContainer.new()
-	av.set_anchors_preset(Control.PRESET_FULL_RECT)
-	av.alignment = BoxContainer.ALIGNMENT_CENTER
-	av.add_theme_constant_override("separation", 0)
-	age.add_child(av)
-	var al1 := _label(era_now.to_upper(), 28, Color(1.0, 0.86, 0.45), 8)
-	al1.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	av.add_child(al1)
-	var al2 := _label("Age %d of %d" % [_eras().find(era_now) + 1, _eras().size()], 22, Color(0.92, 0.95, 1.0), 6)
-	al2.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	av.add_child(al2)
-	var srow := HBoxContainer.new()
-	srow.alignment = BoxContainer.ALIGNMENT_CENTER
-	srow.add_child(_icon(_res("res://assets/ui/mm_star.png") as Texture2D, 38))
-	srow.add_child(_label("%d / %d" % [stars, map_order.size() * 3], 25, C_COIN, 7))
-	av.add_child(srow)
-	rcol.add_child(age)
-	var age_btn := Button.new()          # the age panel opens the maps
-	for stn in ["normal", "hover", "pressed", "focus", "hover_pressed"]:
-		age_btn.add_theme_stylebox_override(stn, StyleBoxEmpty.new())
-	age_btn.set_anchors_preset(Control.PRESET_FULL_RECT)
-	age_btn.pressed.connect(func():
-		_sfx("click")
-		title_screen.visible = false
-		map_select.visible = true)
-	age.add_child(age_btn)
-	if Progress.new_age() == era_now:      # a win just opened this age: NEW until the player opens it
-		var ntag := _new_tag("NEW AGE!", 24)
-		ntag.position = Vector2(30, -24)
-		age.add_child(ntag)
-		var ag := age.create_tween().set_loops()
-		ag.tween_property(age, "modulate", Color(1.3, 1.22, 1.0), 0.7).set_trans(Tween.TRANS_SINE)
-		ag.tween_property(age, "modulate", Color.WHITE, 0.7).set_trans(Tween.TRANS_SINE)
 	if Progress.can_new_timeline(map_order):
+		var rcol := VBoxContainer.new()
+		rcol.anchor_left = 1.0
+		rcol.anchor_right = 1.0
+		rcol.anchor_top = 0.5
+		rcol.anchor_bottom = 0.5
+		rcol.offset_left = -262
+		rcol.offset_right = -22
+		rcol.offset_top = -160
+		rcol.alignment = BoxContainer.ALIGNMENT_BEGIN
+		rcol.add_theme_constant_override("separation", 14)
+		rcol.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		title_screen.add_child(rcol)
 		var tl := _medallion(_res("res://assets/ui/menu_portal.png"), "NEW TIMELINE", Color(0.75, 0.45, 1.0), Color(0.25, 0.08, 0.45), 124,
 			func(): _confirm_new_timeline(), {"badge": true, "icon_frac": 0.7, "label_size": 22, "phase": 0.8})
 		tl.size_flags_horizontal = Control.SIZE_SHRINK_CENTER
@@ -11899,7 +12069,6 @@ func _build_main_menu(root: Control) -> void:
 	row.add_theme_constant_override("separation", 58)
 	row.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	title_screen.add_child(row)
-	var et: Array = Progress.era_towers(era_now)
 	var nxt := Progress.next_unlock(era_now)
 	var tower_badge := nxt != "" and Progress.scrap(era_now) >= Progress.tower_scrap_cost(nxt)
 	var hero_badge := false
@@ -11908,34 +12077,7 @@ func _build_main_menu(root: Control) -> void:
 		if not Progress.hero_owned(h) and Progress.hero_available(hdx) and Progress.shards() >= Progress.hero_cost(hdx, defs.heroes.heroes):
 			hero_badge = true
 	var cm := _continue_map()
-	var cme := _map_entry(cm)
-	var bot := [
-		_medallion(_icon_tex(str(et[0])) if not et.is_empty() else ICON_GOLD, "TOWERS", Color(0.42, 0.7, 1.0), Color(0.08, 0.22, 0.55), 166,
-			func(): _open_workshop(""), {"badge": tower_badge, "icon_frac": 0.98, "icon_dy": -0.12, "phase": 0.0}),
-		_medallion(_face_tex(hid), "HEROS", hcol.lightened(0.3), hcol.darkened(0.45), 166,
-			func(): _open_heroes(), {"badge": hero_badge, "face": true, "icon_frac": 0.94, "phase": 0.2}),
-		_medallion(_res("res://assets/ui/mm_play.png"), "PLAY", Color(0.55, 0.95, 0.3), Color(0.08, 0.45, 0.06), 236,
-			func():
-				Progress.current_map = cm
-				Packs.travel(),
-			{"rim": "res://assets/ui/mm_rim_play.png", "icon_frac": 0.5, "icon_dy": 0.0, "play": true, "label_size": 40, "phase": 0.4,
-			"sub": "%s  -  Map %d" % [str(cme.get("name", "")), map_order.find(cm) + 1]}),
-		_medallion(_res("res://assets/ui/mm_upgrade.png"), "UPGRADES", Color(0.45, 0.85, 1.0), Color(0.06, 0.3, 0.62), 166,
-			func(): _open_legacy(), {"badge": Progress.points_free() > 0, "icon_frac": 0.66, "icon_dy": -0.06, "phase": 0.6}),
-		_medallion(_res("res://assets/ui/mm_map.png"), "MAPS", Color(0.45, 0.88, 0.62), Color(0.06, 0.38, 0.3), 166,
-			func():
-				title_screen.visible = false
-				map_select.visible = true,
-			{"icon_frac": 0.72, "icon_dy": -0.03, "phase": 0.8, "badge": Progress.new_age() != ""}),
-	]
-	for c in bot:
-		c.size_flags_vertical = Control.SIZE_SHRINK_END
-		row.add_child(c)
-	# PLAY breathes
-	var pbody: Control = (bot[2] as Control).get_child(0)
-	var pulse := pbody.create_tween().set_loops()
-	pulse.tween_property(pbody, "scale", Vector2.ONE * 1.05, 0.8).set_trans(Tween.TRANS_SINE)
-	pulse.tween_property(pbody, "scale", Vector2.ONE, 0.8).set_trans(Tween.TRANS_SINE)
+	_campaign_navigation(row, hid, cm, era_now, tower_badge, hero_badge, stars)
 	var ver := _label("v%s" % str(ProjectSettings.get_setting("application/config/version", "")), 16, Color(0.62, 0.67, 0.75), 4)
 	ver.anchor_top = 1.0
 	ver.anchor_bottom = 1.0
@@ -12082,7 +12224,7 @@ func _open_workshop(era: String, reuse: Control = null) -> void:
 					_sfx("upgrade")
 					_open_workshop(era, dlg))
 			slot.add_child(ub)
-	if OS.is_debug_build():
+	if OS.is_debug_build() and "--test-controls" in OS.get_cmdline_user_args():
 		var cheat := _button("+300 SCRAP (test)", Color(0.35, 0.3, 0.45), 18)
 		cheat.custom_minimum_size = Vector2(260, 52)
 		cheat.size_flags_horizontal = Control.SIZE_SHRINK_CENTER
@@ -12309,6 +12451,45 @@ func _model_viewer_later(svc: SubViewportContainer, path: String) -> void:
 		note.text = "MODEL NOT LOADED"
 
 
+## A seated operator's head can be well away from the platform centre. Track it as the model turns.
+func _viewer_zoom(svc: SubViewportContainer, holder: Node3D, cam: Camera3D, height: float) -> void:
+	var skeletons := holder.find_children("*", "Skeleton3D", true, false)
+	if skeletons.is_empty():
+		return
+	var rig := skeletons[0] as Skeleton3D
+	var head := rig.find_bone("head")
+	if head < 0:
+		return
+	var wide := cam.transform
+	var button := Button.new()
+	button.text = "Close-up"
+	button.toggle_mode = true
+	button.add_theme_font_size_override("font_size", 18)
+	button.add_theme_color_override("font_color", AgeUI.GOLD)
+	AgeUI.style_card(button)
+	button.set_anchors_preset(Control.PRESET_BOTTOM_RIGHT)
+	button.offset_left = -122
+	button.offset_right = -6
+	button.offset_top = -54
+	button.offset_bottom = -6
+	svc.add_child(button)
+	var follow := func():
+		var focus := rig.to_global(rig.get_bone_global_pose(head).origin)
+		focus.y -= 0.035 * height
+		cam.position = focus + Vector3(0, 0.12, 2.55) * height
+		cam.look_at(focus)
+	button.toggled.connect(func(close: bool):
+		button.text = "Full view" if close else "Close-up"
+		if close:
+			holder.set_meta("follow_head", follow)
+			follow.call()
+			cam.fov = 15.0
+		else:
+			holder.remove_meta("follow_head")
+			cam.transform = wide
+			cam.fov = 30.0)
+
+
 func _fill_model_viewer(svc: SubViewportContainer, path: String) -> void:
 	var vp := SubViewport.new()
 	vp.own_world_3d = true
@@ -12343,21 +12524,34 @@ func _fill_model_viewer(svc: SubViewportContainer, path: String) -> void:
 	var cam := Camera3D.new()
 	cam.fov = 30
 	vp.add_child(cam)
-	cam.transform = Transform3D(Basis(), Vector3(0, h * 0.62, h * 2.35)).looking_at(Vector3(0, h * 0.47, 0))
+	# Extra space for projecting equipment as the model turns in the tall detail panel.
+	var id := path.get_file().get_basename()
+	var distance := 2.67
+	match id:
+		"club_warrior", "halberdier", "field_gun", "cannon", "maya": distance = 3.38
+		"alchemist", "torsion_catapult", "onager", "trebuchet", "missile_launcher", "plasma_mortar", "arc_cannon", "nova_artillery": distance = 3.02
+		"theron": distance = 2.84
+		"brenna", "aldric", "wren", "zero": distance = 3.10
+	var center := h * (0.42 if box.size.x > box.size.y else 0.49)
+	if id in ["brenna", "aldric", "wren", "zero"]:
+		center = h * 0.60
+	cam.transform = Transform3D(Basis(), Vector3(0, center + h * 0.21, h * distance)).looking_at(Vector3(0, center, 0))
+	_viewer_zoom(svc, holder, cam, h)
 	var sun := DirectionalLight3D.new()
-	sun.rotation_degrees = Vector3(-40, 30, 0)
-	sun.light_energy = 1.25
+	sun.rotation_degrees = Vector3(-32, -33, 0)
+	sun.light_color = Color("#ffebcd")
+	sun.light_energy = 1.17
 	vp.add_child(sun)
-	var rim := DirectionalLight3D.new()            # cool rim light from behind: a showcase look
-	rim.rotation_degrees = Vector3(-25, 200, 0)
-	rim.light_energy = 0.8
-	rim.light_color = Color(0.75, 0.85, 1.0)
+	var rim := DirectionalLight3D.new()
+	rim.rotation_degrees = Vector3(-24, 145, 0)
+	rim.light_energy = 1.65
+	rim.light_color = Color("#91baff")
 	vp.add_child(rim)
 	var env := WorldEnvironment.new()
 	env.environment = Environment.new()
 	env.environment.ambient_light_source = Environment.AMBIENT_SOURCE_COLOR
-	env.environment.ambient_light_color = Color(0.75, 0.72, 0.8)
-	env.environment.ambient_light_energy = 0.7
+	env.environment.ambient_light_color = Color("#c8d4ff")
+	env.environment.ambient_light_energy = 0.58
 	env.environment.background_mode = Environment.BG_CLEAR_COLOR
 	vp.add_child(env)
 	# turns to and fro, mostly facing you, instead of spinning its back to the camera half the time
@@ -12380,13 +12574,15 @@ func _tick_viewers(delta: float) -> void:
 			continue
 		keep.append(h)
 		var n: Node3D = h
+		if n.has_meta("follow_head"):
+			n.get_meta("follow_head").call()
 		_spin_flicker(n, delta, 9.0)
 		var t: float = time_s + float(n.get_meta("viewer_seed", 0.0))
 		if n.has_meta("anim"):
 			var ap: AnimationPlayer = n.get_meta("anim")
 			ap.speed_scale = 1.0
 			# every ~9 s show the combat loop for a few seconds
-			var want: String = n.get_meta("clip_combat") if fmod(t, 9.0) > 6.0 else "Idle"
+			var want: String = n.get_meta("clip_combat") if not n.has_meta("follow_head") and fmod(t, 9.0) > 6.0 else "Idle"
 			if ap.current_animation != want and not (ap.current_animation in HQ_ONESHOTS and ap.is_playing()):
 				ap.play(want, 0.4)
 			continue
@@ -12452,7 +12648,7 @@ func _tower_pros_cons(d: Dictionary) -> Array:
 	if str(b.get("dtype", "")) == "energy":
 		pros.append("Energy damage cuts through armor")
 	if float(b.get("anti_air", 0.0)) > 0.0:
-		pros.append("Extra damage to flying robots")
+		pros.append("Can hit flying robots")
 	if float(b.get("detect", 0.0)) > 0.0 or str(b.kind) == "pulse":
 		pros.append("Spots cloaked robots for your other towers")
 	else:
@@ -12471,29 +12667,26 @@ func _map_robots(mid: String) -> Array:
 	var mp := Defs.load_map(mid)
 	var wf: Dictionary = Defs._load("res://data/" + str(mp.get("waves_file", "waves.json")))
 	var first := {}
+	# Visit children before moving to the next wave, even if they also spawn directly later.
 	var order := []
-	var add := func(t: String, w: int) -> void:
-		if not defs.enemies.has(t) or first.has(t):
-			return
-		first[t] = w
-		order.append(t)
 	var wi := 0
 	for wave in wf.waves:
 		wi += 1
+		var pending := []
 		for g in wave:
-			add.call(str(g.type), wi)
-	var i := 0
-	while i < order.size():           # children: split-on-death and summons
-		var d: Dictionary = defs.enemies[order[i]]
-		if d.has("on_death") and d.on_death is Dictionary and d.on_death.has("type"):
-			add.call(str(d.on_death.type), first[order[i]])
-		if d.has("summon"):
-			add.call(str(d.summon.type), first[order[i]])
-		i += 1
-	var out := []
-	for t in order:
-		out.append([t, first[t]])
-	return out
+			pending.append([str(g.type), ""])
+		while not pending.is_empty():
+			var entry: Array = pending.pop_front()
+			var kind: String = entry[0]
+			if first.has(kind) or not defs.enemies.has(kind):
+				continue
+			first[kind] = wi
+			order.append([kind, wi, entry[1]])
+			var d: Dictionary = defs.enemies[kind]
+			for key in ["on_death", "summon"]:
+				if d.get(key) is Dictionary and d[key].has("type"):
+					pending.append([str(d[key].type), str(d.name)])
+	return order
 
 
 ## Robot card for a map: who comes, from which wave, how tough they are there, and how to beat them.
@@ -12551,7 +12744,8 @@ func _robot_roster(mid: String, intro := false) -> void:
 		var h := HBoxContainer.new()
 		h.add_theme_constant_override("separation", 12)
 		card.add_child(h)
-		var ic := _icon(_res("res://assets/ui/icon_%s.png" % t) as Texture2D if Packs.has("res://assets/ui/icon_%s.png" % t) else ICON_WAVE, 120)
+		var icon := _icon_tex(t) if Packs.has("res://assets/ui/icon_%s.png" % t) else ICON_WAVE
+		var ic := AgeUI.portrait(icon, 120)
 		var holder := Control.new()          # portrait with room on top for the NEW! sign over its head
 		holder.custom_minimum_size = Vector2(120, 150)
 		holder.size_flags_vertical = Control.SIZE_SHRINK_CENTER
@@ -12582,7 +12776,10 @@ func _robot_roster(mid: String, intro := false) -> void:
 		var nm := _label(("BOSS: " if boss else "") + str(d.name), 26, Color(1, 0.5, 0.45) if boss else C_TEXT, 7)
 		nm.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 		v.add_child(nm)
-		v.add_child(_label("First seen: wave %d" % int(pair[1]), 17, Color(0.75, 0.8, 0.9), 4))
+		var origin := "Wave %d" % int(pair[1])
+		if pair[2] != "":
+			origin += " via %s" % pair[2]
+		v.add_child(_label(origin, 17, Color(0.75, 0.8, 0.9), 4))
 		var hp := float(d.hp) * hpm * (bossm if boss else 1.0)
 		var sp := float(d.speed)
 		var spd := "slow" if sp < 0.9 else ("fast" if sp > 1.7 else "normal")
@@ -12617,7 +12814,7 @@ func _short_num(x: float) -> String:
 func _robot_traits(d: Dictionary) -> Array:
 	var out := []
 	if d.get("flying", false):
-		out.append("Flies: only shooting and pulse towers, anti-air and heros can hit it")
+		out.append("Flies: only shooting and pulse towers, anti-air and heroes can hit it")
 	if d.get("cloak", false):
 		out.append("Cloaked: a Control tower, a spotter or your hero must reveal it")
 	if float(d.get("shield", 0.0)) > 0.0:
@@ -13072,7 +13269,7 @@ func _tower_detail(tid: String) -> void:
 	row.add_theme_constant_override("h_separation", 26)
 	box.add_child(row)
 	var stage := PanelContainer.new()
-	stage.add_theme_stylebox_override("panel", _card_sb("card_hi", 14))      # v0.9.92: the model on the kit card
+	stage.add_theme_stylebox_override("panel", AgeUI.frame(Color("#192b45"), AgeUI.BRASS))
 	row.add_child(stage)
 	stage.add_child(_model_viewer("res://assets/towers/%s.glb" % tid, Vector2(360, 400)))
 	var info := VBoxContainer.new()
@@ -13206,7 +13403,7 @@ func _hero_detail(hid: String, picker_box: VBoxContainer) -> void:
 	row.add_theme_constant_override("h_separation", 28)
 	box.add_child(row)
 	var stage := PanelContainer.new()
-	stage.add_theme_stylebox_override("panel", _card_sb("card_hi", 14))      # v0.9.92
+	stage.add_theme_stylebox_override("panel", AgeUI.frame(Color("#192b45"), AgeUI.BRASS))
 	row.add_child(stage)
 	stage.add_child(_hero_viewer(hid, Vector2(380, 430)))
 	var info := VBoxContainer.new()
@@ -13231,7 +13428,7 @@ func _hero_detail(hid: String, picker_box: VBoxContainer) -> void:
 		var l2 := _label("-  " + str(t), 20, Color(1.0, 0.82, 0.78), 5)
 		l2.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 		info.add_child(l2)
-	var note := _label("Every hero fights at full strength in any age. Heros gain XP only from robots they destroy themselves.", 18, Color(0.68, 0.75, 0.85), 5)
+	var note := _label("Every hero fights at full strength in any age. Heroes gain XP only from robots they destroy themselves.", 18, Color(0.68, 0.75, 0.85), 5)
 	info.add_child(note)
 	var btns := HBoxContainer.new()
 	btns.alignment = BoxContainer.ALIGNMENT_CENTER
@@ -13274,7 +13471,7 @@ func _hero_detail(hid: String, picker_box: VBoxContainer) -> void:
 			dlg.queue_free())
 		btns.add_child(back2)
 		var why := "Reach %s to unlock %s. " % [_the_era(str(hd.era)), _short_name(str(hd.name))] if not avail else ""
-		var wallet := _label("%sYou have %d Time Shards.%s" % [why, have, ("  Need %d more: earn them by playing maps and leveling up heros." % (cost - have)) if avail and have < cost else ""], 20, Color(0.8, 0.72, 1.0), 5)
+		var wallet := _label("%sYou have %d Time Shards.%s" % [why, have, ("  Need %d more: earn them by playing maps and leveling up heroes." % (cost - have)) if avail and have < cost else ""], 20, Color(0.8, 0.72, 1.0), 5)
 		wallet.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 		wallet.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 		box.add_child(wallet)
@@ -13297,7 +13494,7 @@ func _open_heroes() -> void:
 	box.add_child(head)
 	var ttl := HBoxContainer.new()                # v0.9.92: the title on the gold-framed plaque
 	ttl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	ttl.add_child(_plaque("HEROS", _fs(46)))
+	ttl.add_child(_plaque("HEROES", _fs(46)))
 	head.add_child(ttl)
 	var done := _button("DONE", Color(0.2, 0.58, 0.18), 30)
 	done.custom_minimum_size = Vector2(200, 70)
@@ -13307,18 +13504,10 @@ func _open_heroes() -> void:
 		_refresh_menus())
 	head.add_child(done)
 	_close_with(heroes_panel, done)
-	var intro := _label("Your hero joins every match for free. Each age brings new heros to buy with Time Shards, which you earn from maps and hero level-ups. Every hero levels up (to 10) from the robots it destroys itself.", 22, Color(0.78, 0.83, 0.9), 5)
+	var intro := _label("Your hero joins every match for free. Each age brings new heroes to buy with Time Shards, which you earn from maps and hero level-ups. Every hero levels up (to 10) from the robots it destroys itself.", 22, Color(0.78, 0.83, 0.9), 5)
 	intro.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	box.add_child(intro)
-	var picker := _hero_picker(box)
-	var grant := _button("+%d SHARDS (test)" % int(Progress.workshop.shards.test_grant), Color(0.36, 0.26, 0.5), 18)
-	grant.custom_minimum_size = Vector2(240, 60)
-	grant.pressed.connect(func():
-		_sfx("click")
-		Progress.add_shards(int(Progress.workshop.shards.test_grant))
-		_refresh_hero_pickers(picker))
-	head.add_child(grant)
-	head.move_child(grant, 1)
+	_hero_picker(box)
 	heroes_panel.get_parent().move_child(heroes_panel, -1)
 
 
@@ -13453,7 +13642,7 @@ func _build_map_select(root: Control) -> void:
 			_sfx("click")
 			_confirm_new_timeline())
 		brow.add_child(m_tl)
-	if OS.is_debug_build():
+	if OS.is_debug_build() and "--test-controls" in OS.get_cmdline_user_args():
 		var dev := _button("UNLOCK ALL MAPS (test)", Color(0.35, 0.3, 0.45), 18)
 		dev.custom_minimum_size = Vector2(320, 60)
 		dev.pressed.connect(func():
@@ -13688,8 +13877,9 @@ func _start_game() -> void:
 			return
 		_robot_roster(map_id, true)
 		return
-	_toast("Place your hero (free), then pick towers on the right", C_TEXT)
-	toast_t = 4.5
+	if not demo:
+		_toast("Place your hero for free, then choose a tower", C_TEXT)
+		toast_t = 4.5
 	if not demo:
 		_path_preview(true)
 
@@ -13737,7 +13927,7 @@ func _show_tower_panel(id: int) -> void:
 		lines = "%s  -  Hero Level %d  -  Rank %d (%s)\n" % [hd.title, sim.hero_plevel, t.level, nxt]
 		lines += "Damage %s  Range %.1f  Attacks %.1f/sec\nKills %d\n" % [str(snappedf(float(s.damage), 0.1)), float(s.range), rate, t.kills]
 		var au: Dictionary = hd.get("aura", {})
-		lines += "Aura: %s\nAbility (level %d): %s. %s" % [hd.blurb, int(hd.ability.get("unlock", 3)), hd.ability.name, hd.ability.desc]
+		lines += "Aura: %s\nAbility (rank %d): %s. %s" % [hd.blurb, int(hd.ability.get("unlock", 3)), hd.ability.name, hd.ability.desc]
 		btn_sell.visible = false
 		aura_range.position = _v3(t.pos, 0.11)
 		aura_range.scale = Vector3(sim.aura_radius(), 1, sim.aura_radius())
@@ -13749,11 +13939,11 @@ func _show_tower_panel(id: int) -> void:
 		lines = "%s  -  Tier %d/5\n" % [def.lineage, t.level]
 		lines += "Damage %s (%s)  Range %.1f\nAttacks %.1f/sec   Kills %d" % [str(snappedf(float(s.damage), 0.1)), s.dtype, float(s.range), rate, t.kills]
 		if s.has("shots") and int(s.shots) > 1:
-			lines += "\nArrows per volley %d" % int(s.shots)
+			lines += "\nTargets per volley %d" % int(s.shots)
 		if s.has("splash") and float(s.splash) > 0:
 			lines += "\nSplash %.1f" % float(s.splash)
 		if s.has("slow"):
-			lines += "   Slow %d%%" % int(float(s.slow) * 100)
+			lines += "   Slow %d%%" % roundi(minf(float(s.slow), 0.85) * 100)
 		if s.has("armor_pierce"):
 			lines += "\nPierces %d armor" % int(s.armor_pierce)
 		if s.has("shred"):
@@ -13770,6 +13960,8 @@ func _show_tower_panel(id: int) -> void:
 			lines += "\nSpots cloaked robots"
 		if not sim.can_hit_air(s):
 			lines += "\nCan't hit flying robots"
+		elif float(s.get("air_mult", 1.0)) > 1.0:
+			lines += "\n%d× damage to flying robots" % int(s.air_mult)
 		elif float(s.get("anti_air", 0.0)) > 0.0:
 			lines += "\nHits flying robots"
 		if t.buffed:
@@ -13849,6 +14041,9 @@ func _update_hero_card() -> void:
 	elif sim.hero.ability_cd > 0.0:
 		btn_hero.text = "%s\n%ds%s" % [str(ab.name).to_upper(), int(ceil(sim.hero.ability_cd)), "" if sim.wave_active() else " (paused)"]
 		btn_hero.disabled = true
+	elif not sim.ability_ready():
+		btn_hero.text = "%s\nNO TARGET" % str(ab.name).to_upper()
+		btn_hero.disabled = true
 	else:
 		btn_hero.text = "%s\nREADY!" % str(ab.name).to_upper()
 		btn_hero.disabled = false
@@ -13872,10 +14067,12 @@ func _fit_hero_button(ab_name: String) -> void:
 func _update_hud(delta: float) -> void:
 	hud_top.visible = started
 	hud_side.visible = started
-	btn_pause.visible = started
+	btn_pause.visible = started and not paused and not overlay.visible and detail_open == 0
 	lbl_gold.text = str(sim.gold)
 	lbl_lives.text = str(sim.lives)
 	lbl_wave.text = ("%d/%d" % [sim.wave, sim.total_waves]) if not (sim.endless or sim.wave > sim.total_waves) else ("%d  ENDLESS" % sim.wave)
+	if started:
+		_refresh_wave_preview()
 	for type in shop_buttons:
 		shop_buttons[type].disabled = _tower_open(type) and sim.gold < sim.tower_cost(type)
 	var cards: Array = []
@@ -13893,7 +14090,7 @@ func _update_hud(delta: float) -> void:
 		btn_start.disabled = false
 		btn_start.text = ("START\nWAVE %d" if sim.enemies.is_empty() else "SEND\nWAVE %d") % (sim.wave + 1)
 		if auto_t >= 0.0:
-			btn_start.text = "WAVE %d\nIN %d..." % [sim.wave + 1, int(ceil(auto_t / float(speed)))]
+			btn_start.text = "WAVE %d\nIN %d..." % [sim.wave + 1, int(ceil(auto_t))]
 	else:
 		btn_start.disabled = true
 		btn_start.text = "WAVE %d" % sim.wave
@@ -13914,6 +14111,7 @@ func _show_overlay(won: bool) -> void:
 	_cancel_placing()
 	var earned := 0
 	var newly := ""
+	Progress.begin_update()
 	if won:
 		_sfx("victory")
 		if not demo:
@@ -13931,6 +14129,7 @@ func _show_overlay(won: bool) -> void:
 	else:
 		_sfx("defeat")
 	var rewards := _award(won)
+	Progress.end_update()
 	results_pages = [func(box: VBoxContainer): _results_summary_page(box, won, earned)]
 	for r in rewards:
 		results_pages.append(func(box: VBoxContainer): _results_reward_page(box, r))
@@ -13992,7 +14191,8 @@ func _results_summary_page(box: VBoxContainer, won: bool, stars: int) -> void:
 	else:
 		box.add_theme_constant_override("separation", 10)
 		_results_title(box, "THE CITY HAS FALLEN" if str(map.get("base", "cave")) == "city" else "DEFEAT", Color(1, 0.45, 0.4), 62)
-		var sl2 := _label("You held out until wave %d of %d. Every wave you cleared still paid out." % [sim.wave, sim.total_waves], 26, C_TEXT, 6)
+		var summary := "Endless wave %d. Hero XP continues, but Endless waves grant no Scrap or Time Shards." % sim.wave if sim.endless else "You held out until wave %d of %d." % [sim.wave, sim.total_waves]
+		var sl2 := _label(summary, 26, C_TEXT, 6)
 		sl2.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 		sl2.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 		box.add_child(sl2)
@@ -14002,7 +14202,7 @@ func _results_summary_page(box: VBoxContainer, won: bool, stars: int) -> void:
 	grid.add_theme_constant_override("v_separation", 14)
 	box.add_child(grid)
 	var cells := [
-		["WAVES", "%d / %d" % [mini(waves_cleared, sim.total_waves), sim.total_waves]],
+		["WAVES", str(waves_cleared) if sim.endless else "%d / %d" % [waves_cleared, sim.total_waves]],
 		["ROBOTS DESTROYED", str(sim.stats.kills)],
 		["LIVES LEFT", str(maxi(0, sim.lives))],
 		["GOLD EARNED", str(sim.stats.gold_earned)],
@@ -14094,7 +14294,7 @@ func _results_unlock_page(box: VBoxContainer, newly: String) -> void:
 	var nm := _label("%s  -  Map %d of %d" % [str(me.get("name", newly)), map_order.find(newly) + 1, map_order.size()], 40, Color.WHITE, 9)
 	nm.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	box.add_child(nm)
-	var txt := "Welcome to the %s: new towers to unlock, new heros to recruit and new robots coming through the portal. Scrap starts fresh here." % str(me.get("era", "")) if new_era else "The next map is open. It's tougher than this one, so unlock towers with your Scrap if you need more firepower."
+	var txt := "Welcome to the %s: new towers to unlock, new heroes to recruit and new robots coming through the portal. Scrap starts fresh here." % str(me.get("era", "")) if new_era else "The next map is open. It's tougher than this one, so unlock towers with your Scrap if you need more firepower."
 	var ex := _label(txt, 24, Color(0.82, 0.88, 0.96), 6)
 	ex.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	ex.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
@@ -14143,7 +14343,7 @@ func _results_actions_page(box: VBoxContainer, won: bool, newly: String) -> void
 	_results_prep(box, won, newly)
 
 
-# ---------------------------------------------------------------- results: TOWERS / HEROS, the new-age reveal, the age title card
+# ---------------------------------------------------------------- results: TOWERS / HEROES, the new-age reveal, the age title card
 ## Each age's look and the one line that sells it: [bright, deep, tagline]. Used by the new-age reveal and by the title
 ## card that opens the first match of an age.
 const ERA_STYLE := {
@@ -14225,7 +14425,7 @@ func _new_tag(text: String, size := 24) -> PanelContainer:
 	return badge
 
 
-## Results, last page: the TOWERS and HEROS screens without a trip to the main menu, with the Scrap and Time Shards to
+## Results, last page: the TOWERS and HEROES screens without a trip to the main menu, with the Scrap and Time Shards to
 ## spend and a "!" when something can be bought. After a win that opened a new age, TOWERS opens on the new age.
 ## Unlocks and hero picks are saved at once, so PLAY AGAIN / NEXT MAP (a scene reload) play with them; closing the
 ## screen refreshes this page and the match's shop (ENDLESS).
@@ -14268,13 +14468,13 @@ func _results_prep(box: VBoxContainer, won: bool, newly: String) -> void:
 	var t_med := _medallion(_icon_tex(nxt if nxt != "" else str(et[0])) if not et.is_empty() else ICON_GOLD, "TOWERS", Color(0.42, 0.7, 1.0), Color(0.08, 0.22, 0.55), 132,
 		func(): _open_workshop(era), {"badge": t_hot, "icon_frac": 0.98, "icon_dy": -0.12, "phase": 0.0, "label_size": 26})
 	_results_cluster(row, t_med, _currency_pill(_scrap_tex(era), str(Progress.scrap(era)), Color(0.86, 0.94, 1.0)), "%s SCRAP" % era.to_upper(), t_cap, t_hot)
-	# HEROS: the hero who plays next
+	# HEROES: the hero who plays next
 	var hid := Progress.hero()
 	if not defs.heroes.heroes.has(hid):
 		hid = "ugo"
 	var hcol: Color = _hero_color(hid)
 	var h_hot := _hero_buyable()
-	var h_med := _medallion(_face_tex(hid), "HEROS", hcol.lightened(0.3), hcol.darkened(0.45), 132,
+	var h_med := _medallion(_face_tex(hid), "HEROES", hcol.lightened(0.3), hcol.darkened(0.45), 132,
 		func(): _open_heroes(), {"badge": h_hot, "face": true, "icon_frac": 0.94, "phase": 0.2, "label_size": 26})
 	var h_cap := "A NEW HERO IS FOR SALE!" if h_hot else "PLAYING AS %s" % _short_name(str(defs.heroes.heroes[hid].name)).to_upper()
 	_results_cluster(row, h_med, _currency_pill(ICON_SHARD, str(Progress.shards()), Color(0.9, 0.82, 1.0)), "TIME SHARDS", h_cap, h_hot)
@@ -14317,7 +14517,7 @@ func _results_cluster(row: HBoxContainer, med: Control, pill: Control, wallet: S
 		tw.tween_property(cl, "modulate", Color.WHITE, 0.6).set_trans(Tween.TRANS_SINE)
 
 
-## TOWERS / HEROS closed during a match (from the results or the new-age reveal): the shop and the tech bonus pick up
+## TOWERS / HEROES closed during a match (from the results or the new-age reveal): the shop and the tech bonus pick up
 ## what was unlocked, and the results' last page shows the new Scrap / Time Shards.
 func _results_refresh() -> void:
 	if overlay == null or not overlay.visible:
@@ -14353,7 +14553,7 @@ func _results_era_page(box: VBoxContainer, newly: String) -> void:
 		_era_reveal.call_deferred(era)
 
 
-## What an age brings: its maps, towers, heros, the robots first met there (none of the earlier maps send them) and its
+## What an age brings: its maps, towers, heroes, the robots first met there (none of the earlier maps send them) and its
 ## bosses.
 func _age_content(era: String) -> Dictionary:
 	var eras := _eras()
@@ -14386,8 +14586,8 @@ func _age_content(era: String) -> Dictionary:
 
 
 ## The big moment: a win opened a new age. Full screen in the age's colours: its name crashes in with its tagline, then
-## what it brings pops in a piece at a time (towers, heros, new robots and the boss, its three maps), its Scrap starts
-## fresh, and ENTER (its first map) / TOWERS / HEROS / CONTINUE (back to the results). Tap to skip the animation.
+## what it brings pops in a piece at a time (towers, heroes, new robots and the boss, its three maps), its Scrap starts
+## fresh, and ENTER (its first map) / TOWERS / HEROES / CONTINUE (back to the results). Tap to skip the animation.
 func _era_reveal(era: String) -> void:
 	if era_reveal != null and is_instance_valid(era_reveal):
 		era_reveal.queue_free()
@@ -14514,8 +14714,8 @@ func _era_reveal(era: String) -> void:
 		it.add_child(cl)
 		(p[1] as HBoxContainer).add_child(it)
 		pops.append([it, "place"])
-	# heros
-	p = _er_panel(row1, "%d NEW HEROS" % (c.heroes as Array).size(), bright, deep)
+	# heroes
+	p = _er_panel(row1, "%d NEW HEROES" % (c.heroes as Array).size(), bright, deep)
 	sections.append([p[0], (c.heroes as Array).size()])
 	for hid in c.heroes:
 		var hd: Dictionary = defs.heroes.heroes[hid]
@@ -14628,7 +14828,7 @@ func _era_reveal(era: String) -> void:
 		_sfx("click")
 		_open_workshop(era))
 	br.add_child(tbtn)
-	var hbtn := _button("HEROS", Color(0.44, 0.24, 0.7), 30)
+	var hbtn := _button("HEROES", Color(0.44, 0.24, 0.7), 30)
 	hbtn.custom_minimum_size = Vector2(250, 92)
 	hbtn.icon = ICON_SHARD
 	hbtn.add_theme_constant_override("icon_max_width", 48)
@@ -14912,7 +15112,10 @@ func _set_paused(on: bool) -> void:
 	if on:
 		_cancel_placing()
 		var lbl: Label = pause_menu.get_meta("sub")
-		lbl.text = "%s  -  %s\nWave %d of %d   -   %d lives" % [_era(), str(map.name), sim.wave, sim.total_waves, sim.lives]
+		var wave_text := "Endless wave %d" % sim.wave if sim.endless else "Wave %d of %d" % [sim.wave, sim.total_waves]
+		lbl.text = "%s  -  %s\n%s   -   %d lives" % [_era(), str(map.name), wave_text, sim.lives]
+		var note: Label = pause_menu.get_meta("rewards")
+		note.text = "Endless waves grant hero XP from kills, but no extra wave Scrap or Time Shards." if sim.endless else "Keep rewards for cleared waves and hero XP when you restart or quit."
 	else:
 		settings_panel.visible = false
 
@@ -14952,7 +15155,8 @@ func _build_pause_menu(root: Control) -> void:
 			_sfx("click")
 			cb.call())
 		box.add_child(b)
-	var note := _label("Waves you cleared still earn Scrap and Time Shards if you restart or quit, and your hero keeps its XP.", 19, Color(0.68, 0.75, 0.85), 5)
+	var note := _label("", 19, Color(0.68, 0.75, 0.85), 5)
+	pause_menu.set_meta("rewards", note)
 	note.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	note.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	box.add_child(note)
@@ -15157,20 +15361,6 @@ func _open_settings() -> void:
 		var cr := _label("The game closed unexpectedly last time, so graphics were lowered to %s." % Progress.GFX_NAMES[Progress.gfx_level()], 18, Color(1, 0.75, 0.5), 5)
 		cr.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 		box.add_child(cr)
-	var reset := _button("RESET TO NEW PLAYER (test)", Color(0.62, 0.2, 0.18), 22)
-	reset.custom_minimum_size = Vector2(0, 64)
-	reset.pressed.connect(func():
-		_sfx("click")
-		if not reset.has_meta("armed"):
-			reset.set_meta("armed", true)
-			reset.text = "TAP AGAIN: WIPE ALL PROGRESS?"
-			return
-		Progress.reset_progress()
-		Progress.current_map = ""
-		Progress.open_map_select = false
-		get_tree().paused = false
-		Packs.travel())
-	box.add_child(reset)
 	var done := _button("DONE", Color(0.2, 0.58, 0.18), 34)
 	done.custom_minimum_size = Vector2(0, 84)
 	done.pressed.connect(func():
@@ -15196,9 +15386,12 @@ func _confirm_new_timeline() -> void:
 	story.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	box.add_child(story)
 	# v0.9.92: what you keep, gain and lose, each on its own card with its heading
-	for term in [["YOU KEEP", "Every perk you bought, all your heros and their levels, and your Time Shards.", Color(0.6, 1.0, 0.6)],
-			["YOU GAIN", "+%d Upgrade Points, and every perk can go %d rank higher." % [int(lt.bonus_points_per), int(lt.max_rank_per)], C_GOLD],
-			["RESETS", "Map unlocks and stars. Robots in the new timeline are %d%% tougher." % int(round(float(lt.robot_hp_per) * 100)), Color(1, 0.6, 0.55)]]:
+	var scrap_total := 0
+	for amount in Progress.data.scrap.values():
+		scrap_total += int(amount)
+	for term in [["YOU KEEP", "Perks, heroes and their levels, and Time Shards.", Color(0.6, 1.0, 0.6)],
+			["YOU GAIN", "+%d Upgrade Points. Uncapped perks can go %d rank higher." % [int(lt.bonus_points_per), int(lt.max_rank_per)], C_GOLD],
+			["RESETS", "Maps, stars, %d purchased towers, their tech bonuses and %d Scrap across all ages. Robots get %d%% tougher." % [Progress.data.towers.size(), scrap_total, int(round(float(lt.robot_hp_per) * 100))], Color(1, 0.6, 0.55)]]:
 		var tc := PanelContainer.new()
 		tc.add_theme_stylebox_override("panel", _kit_sb("ui_card", 30, Vector4(18, 10, 18, 12)))
 		box.add_child(tc)
@@ -15245,6 +15438,7 @@ func _award(won: bool) -> Array:
 	var out := []
 	if demo:
 		return out
+	Progress.begin_update()
 	var meta := _map_meta()
 	var scrap := 0
 	var shards := 0
@@ -15274,7 +15468,7 @@ func _award(won: bool) -> Array:
 	if hid != "" and (hxp > 0 or won):
 		var pr := Progress.hero_level_progress(hid)
 		var up: bool = lv[1] > lv[0]
-		var t := "%s destroyed robots worth %d hero XP. Heros only learn from robots they destroy themselves." % [hname, hxp] if hxp > 0 else "%s didn't destroy any robots this time. Heros only earn XP from their own kills: place them where the robots are." % hname
+		var t := "%s destroyed robots worth %d hero XP. Heroes only learn from robots they destroy themselves." % [hname, hxp] if hxp > 0 else "%s didn't destroy any robots this time. Heroes only earn XP from their own kills: place them where the robots are." % hname
 		if up:
 			t = "%s reached LEVEL %d!  %s.  Level-up bonus: +%d Time Shards." % [hname, lv[1], Progress.hero_level_bonus_text(lv[1]), lv[2]]
 		var mx: bool = int(lv[1]) >= int(Progress.workshop.hero_levels.max)
@@ -15283,7 +15477,8 @@ func _award(won: bool) -> Array:
 	if shards > 0:
 		Progress.add_shards(shards)
 		out.append({"title": "TIME SHARDS", "icon": ICON_SHARD, "amount": "+%d" % shards, "col": Color(0.82, 0.74, 1.0),
-			"text": "Crystals from the time rift%s. Spend them on new heros on the HEROS screen. They never reset. You now have %d." % [" (includes the first-clear bonus)" if fc else "", Progress.shards()]})
+			"text": "Crystals from the time rift%s. Spend them on new heroes on the HEROES screen. They never reset. You now have %d." % [" (includes the first-clear bonus)" if fc else "", Progress.shards()]})
+	Progress.end_update()
 	return out
 
 
@@ -15314,10 +15509,9 @@ func _build_legacy_contents() -> void:
 	var xroom := Control.new()                     # (room for the close button)
 	xroom.custom_minimum_size = Vector2(56, 0)
 	head.add_child(xroom)
-	var intro_t := "Upgrade Points are earned only by starting a New Timeline. The perks you buy carry into every map and every timeline after that. (Heros level up on their own: each hero gets stronger from the robots it destroys.)"
+	var intro_t := "Upgrade Points are earned only by starting a New Timeline. The perks you buy carry into every map and every timeline after that. (Heroes level up on their own: each hero gets stronger from the robots it destroys.)"
 	if Progress.timeline() > 1:
-		intro_t += "\nTimeline %d bonus: +%d points, and every perk can go %d rank%s higher." % [Progress.timeline(), Progress.timeline_bonus_points(),
-			Progress.timeline() - 1, "" if Progress.timeline() == 2 else "s"]
+		intro_t += "\nTimeline %d bonus: +%d points. Perk ranks grow up to their limits." % [Progress.timeline(), Progress.timeline_bonus_points()]
 	var intro := _label(intro_t, 22, Color(0.78, 0.83, 0.9), 5)
 	intro.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	box.add_child(intro)
@@ -15694,7 +15888,7 @@ func _shoot_menu() -> void:
 
 
 ## Results screens (--shoot-results-ui, with --lose for a defeat): every page; a new age's reveal frame by frame, its
-## TOWERS and HEROS screens and CONTINUE; then on the last page TOWERS (an unlock), HEROS, and the page after each.
+## TOWERS and HEROES screens and CONTINUE; then on the last page TOWERS (an unlock), HEROES, and the page after each.
 func _shoot_results_ui(args: PackedStringArray) -> void:
 	_start_game()
 	_demo_build(4000)

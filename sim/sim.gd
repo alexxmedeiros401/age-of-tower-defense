@@ -132,11 +132,12 @@ func tower_cost(type: String) -> int:
 
 
 func _discount(c: int) -> int:
-	return int(round(c * (1.0 - perk("cost"))))
+	return maxi(1, int(round(c * (1.0 - perk("cost")))))
 
 
 func ability_cooldown() -> float:
-	return float(hero_def.ability.cooldown) * (1.0 - perk("ability_cd")) * (1.0 - HERO_LV_ABILITY_CD * float(hero_plevel - 1))
+	var base := float(hero_def.ability.cooldown) * (1.0 - perk("ability_cd"))
+	return maxf(TICK, base * (1.0 - HERO_LV_ABILITY_CD * float(hero_plevel - 1)))
 
 
 func aura_radius() -> float:
@@ -335,7 +336,7 @@ func count_of(type: String) -> int:
 
 
 func place_tower(type: String, p: Vector2) -> int:
-	if state == "lost" or placement_error(type, p) != "":
+	if match_over() or placement_error(type, p) != "":
 		return -1
 	var def: Dictionary = defs.towers[type]
 	var t := {
@@ -376,15 +377,16 @@ func tower_at(p: Vector2):
 func _apply_mods(s: Dictionary, mods: Dictionary) -> void:
 	for k in mods:
 		var v = mods[k]
-		if k.ends_with("_mult") and k != "crit_mult" and k != "boss_mult":
+		if k in ["crit_mult", "boss_mult", "air_mult"]:
+			s[k] = float(v)
+		elif k.ends_with("_mult"):
 			var base_k: String = k.trim_suffix("_mult")
 			s[base_k] = float(s.get(base_k, 0.0)) * float(v)
 		elif v is String or v is bool:
 			s[k] = v
-		elif k == "crit_mult" or k == "boss_mult":
-			s[k] = float(v)
 		else:
-			s[k] = float(s.get(k, 0.0)) + float(v)
+			# A projectile already fires once before any extra shots are bought.
+			s[k] = float(s.get(k, 1.0 if k == "shots" else 0.0)) + float(v)
 
 
 func _compute_stats(t: Dictionary) -> Dictionary:
@@ -433,7 +435,7 @@ func upgrade_options(t: Dictionary) -> Array:
 
 func upgrade_tower(id: int, key: String = "") -> bool:
 	var t = get_tower(id)
-	if t == null or state == "lost":
+	if t == null or match_over():
 		return false
 	for opt in upgrade_options(t):
 		if opt.key == key:
@@ -451,10 +453,12 @@ func upgrade_tower(id: int, key: String = "") -> bool:
 
 
 func sell_value(t: Dictionary) -> int:
-	return int(t.spent * (SELL_RATE + perk("sell")))
+	return clampi(int(t.spent * (SELL_RATE + perk("sell"))), 0, maxi(0, int(t.spent) - 1))
 
 
 func sell_tower(id: int) -> bool:
+	if match_over():
+		return false
 	for i in range(towers.size()):
 		if towers[i].id == id:
 			gold += sell_value(towers[i])
@@ -510,7 +514,7 @@ func hero_placement_error(p: Vector2) -> String:
 		return "No hero selected"
 	if hero != null:
 		return "Your hero is already on the field"
-	if state == "lost":
+	if match_over():
 		return "Game over"
 	return _spot_error(p, HERO_RADIUS, hero_footprint())
 
@@ -568,8 +572,29 @@ func ability_unlocked() -> bool:
 	return hero != null and hero.level >= int(hero_def.ability.get("unlock", 3))
 
 
+func match_over() -> bool:
+	return state == "lost" or state == "won"
+
+
 func ability_ready() -> bool:
-	return ability_unlocked() and hero.ability_cd <= 0.0 and state != "lost"
+	if not ability_unlocked() or hero.ability_cd > 0.0 or match_over():
+		return false
+	var kind := ability_type()
+	if kind == "fury":
+		return true
+	for e in enemies:
+		if not e.alive:
+			continue
+		match kind:
+			"rain", "strike":
+				if not e.hidden:
+					return true
+			"flare", "emp":
+				if e.pos.distance_to(hero.pos) <= float(hero_def.ability.radius):
+					return true
+			"freeze", "quake":
+				return true
+	return false
 
 
 func use_ability() -> bool:
@@ -629,8 +654,7 @@ func use_ability() -> bool:
 			var dur := float(ab.duration) + float(ab.get("duration_per_level", 0.0)) * lv
 			for e in enemies:
 				if e.alive:
-					e.slow_amt = maxf(e.slow_amt, float(ab.slow) * (0.5 if e.boss else 1.0))
-					e.slow_until = maxi(e.slow_until, tick + int(dur / TICK))
+					_apply_slow(e, float(ab.slow), dur)
 					hit_pos.append(e.pos)
 		"emp":
 			var st2 := float(ab.stun) + float(ab.get("stun_per_level", 0.0)) * lv
@@ -688,9 +712,7 @@ func wave_active() -> bool:
 
 
 func can_start_wave() -> bool:
-	if state == "lost":
-		return false
-	if state == "won" and not endless:
+	if match_over():
 		return false
 	if wave >= total_waves and not endless:
 		return false   # the boss wave was the last one; no extra waves until Endless is chosen
@@ -786,26 +808,11 @@ func _damage(e: Dictionary, amount: float, dtype: String, src: Dictionary) -> vo
 		e.shield = 0.0
 		events.append({"e": "shield_break", "id": e.id})
 	if src.has("burn") and float(src.burn) > 0.0:
-		if tick >= e.burn_until or float(src.burn) >= e.burn_dps:
-			e.burn_dps = float(src.burn)
+		if _apply_effect(e, "burn_dps", "burn_until", float(src.burn), float(src.get("burn_time", 2.0))):
 			e.burn_src = int(src.get("tower_id", -1))
-		e.burn_until = maxi(e.burn_until, tick + int(float(src.get("burn_time", 2.0)) / TICK))
 	if tick < e.expose_until:
 		dmg *= 1.0 + e.expose_amt
-	e.last_hit = tick
-	if e.shield > 0.0:
-		var absorb := minf(e.shield, dmg)
-		e.shield -= absorb
-		dmg -= absorb
-		if e.shield <= 0.0:
-			events.append({"e": "shield_break", "id": e.id})
-	var hp_before: float = e.hp
-	e.hp -= dmg
-	var tid := int(src.get("tower_id", -1))
-	if tid >= 0:
-		var tt = get_tower(tid)
-		if tt != null:
-			tt.dealt = float(tt.get("dealt", 0.0)) + minf(dmg, maxf(hp_before, 0.0))
+	_deal_damage(e, dmg, int(src.get("tower_id", -1)))
 	events.append({"e": "hit", "id": e.id})
 	if src.has("stun") and float(src.stun) > 0.0:
 		var st := float(src.stun) * (0.25 if e.boss else 1.0)
@@ -813,30 +820,53 @@ func _damage(e: Dictionary, amount: float, dtype: String, src: Dictionary) -> vo
 	if src.has("knockback") and not e.boss:
 		e.dist = maxf(SPAWN_DIST, e.dist - float(src.knockback))
 	if src.has("slow") and float(src.slow) > 0.0:
-		var amt := minf(float(src.slow), 0.85) * (0.5 if e.boss else 1.0)
-		if amt >= e.slow_amt or tick >= e.slow_until:
-			e.slow_amt = amt
-		e.slow_until = maxi(e.slow_until, tick + int(float(src.get("slow_time", 1.0)) / TICK))
-	if src.has("expose") and float(src.expose) > 0.0:
-		var ex := float(src.expose)
-		if ex >= e.expose_amt or tick >= e.expose_until:
-			e.expose_amt = ex
-		e.expose_until = maxi(e.expose_until, tick + int(float(src.get("expose_time", 3.0)) / TICK))
+		_apply_slow(e, float(src.slow), float(src.get("slow_time", 1.0)))
+	if float(src.get("expose", 0.0)) > 0.0:
+		_apply_effect(e, "expose_amt", "expose_until", float(src.expose), float(src.get("expose_time", 3.0)))
 	if src.has("shred") and float(src.shred) > 0.0:
 		e.armor = maxf(0.0, e.armor - float(src.shred))
 	if e.hp <= 0.0:
 		_kill(e, src)
 
 
-## Damage over time (burning): ignores armor, still eaten by shields, no hit flash.
-func _raw_damage(e: Dictionary, amount: float, src: Dictionary) -> void:
-	if not e.alive:
-		return
+## The strongest active application owns its timer. Only equal strengths can refresh it.
+func _apply_effect(e: Dictionary, strength: String, expiry: String, value: float, duration: float) -> bool:
+	var until := tick + int(round(duration / TICK))
+	if tick < e[expiry]:
+		if value < e[strength]:
+			return false
+		if value == e[strength] and until <= e[expiry]:
+			return false
+	e[strength] = value
+	e[expiry] = until
+	return true
+
+
+func _apply_slow(e: Dictionary, amount: float, duration: float) -> void:
+	var slow := minf(amount, 0.85) * (0.5 if e.boss else 1.0)
+	_apply_effect(e, "slow_amt", "slow_until", slow, duration)
+
+
+func _deal_damage(e: Dictionary, amount: float, tid: int) -> void:
+	e.last_hit = tick
 	if e.shield > 0.0:
 		var absorb := minf(e.shield, amount)
 		e.shield -= absorb
 		amount -= absorb
+		if e.shield <= 0.0:
+			events.append({"e": "shield_break", "id": e.id})
+	if tid >= 0:
+		var tower = get_tower(tid)
+		if tower != null:
+			tower.dealt = float(tower.get("dealt", 0.0)) + minf(amount, maxf(0.0, e.hp))
 	e.hp -= amount
+
+
+## Damage over time (burning): ignores armor, still eaten by shields, no hit flash.
+func _raw_damage(e: Dictionary, amount: float, src: Dictionary) -> void:
+	if not e.alive:
+		return
+	_deal_damage(e, amount, int(src.get("tower_id", -1)))
 	if e.hp <= 0.0:
 		_kill(e, src)
 
@@ -885,13 +915,19 @@ func _finish_enemy(e: Dictionary) -> void:
 	wave_remaining[e.wave] -= 1
 	if wave_remaining[e.wave] <= 0:
 		wave_remaining.erase(e.wave)
+		if lives <= 0:
+			return  # A lethal leak is a defeat, not a wave clear.
 		var bonus: int = int(round((80 + 10 * int(e.wave)) * (1.0 + perk("wave_bonus"))))
 		gold += bonus
+		stats.gold_earned += bonus
 		events.append({"e": "wave_clear", "wave": e.wave, "bonus": bonus})
-		if e.wave == total_waves and lives > 0 and not endless:
+		# The final wave can finish before an older one sent down another lane.
+		if state != "running" or not wave_remaining.is_empty() or not spawn_queue.is_empty():
+			return
+		if wave == total_waves and not endless:
 			state = "won"
 			events.append({"e": "victory"})
-		elif wave_remaining.is_empty() and spawn_queue.is_empty() and state == "running":
+		else:
 			state = "ready"
 
 
@@ -921,6 +957,14 @@ func _find_targets(center: Vector2, rng_radius: float, limit: int = 1, mode: Str
 	if limit > 0 and found.size() > limit:
 		found.resize(limit)
 	return found
+
+
+func placement_range(type: String, pos: Vector2, is_hero: bool) -> float:
+	if is_hero:
+		return _hero_stats(clampi(1 + int(perk("hero_level")), 1, hero_levels.size())).range
+	var unit := {"type": type, "pos": pos, "level": 0, "branch": ""}
+	unit.stats = _compute_stats(unit)
+	return _effective_stats(unit).range
 
 
 ## Stats for a unit right now, after the hero's aura and Forge Fury.
@@ -1026,7 +1070,7 @@ func _unit_attack(t: Dictionary) -> void:
 
 # ---------------------------------------------------------------- main step
 func step() -> void:
-	if state == "lost":
+	if match_over():
 		return
 	tick += 1
 

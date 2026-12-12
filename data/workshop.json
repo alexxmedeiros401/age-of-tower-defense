@@ -37,8 +37,7 @@
       "per_wave": 0.25,
       "win": 10,
       "first_clear": 25
-    },
-    "test_grant": 500
+    }
   },
   "hero_levels": {
     "max": 10,

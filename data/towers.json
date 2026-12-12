@@ -3612,10 +3612,9 @@
      {
       "name": "Tracking Radar",
       "cost": 700,
-      "desc": "Attacks 43% faster, hits flying robots",
+      "desc": "Attacks 43% faster",
       "mods": {
-       "cooldown_mult": 0.7,
-       "anti_air": 1
+       "cooldown_mult": 0.7
       }
      },
      {
@@ -4181,9 +4180,9 @@
      {
       "name": "Absolute Zero",
       "cost": 2900,
-      "desc": "Stuns, slows more, marked robots take +35% damage",
+      "desc": "Longer stun, +1s slow duration, marked robots take +35% damage",
       "mods": {
-       "slow": 0.1,
+       "slow_time": 1.0,
        "expose": 0.35,
        "stun": 0.2
       }

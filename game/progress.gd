@@ -28,16 +28,23 @@ func _ready() -> void:
 	for br in legacy.branches:
 		for p in br.perks:
 			_perk_defs[p.id] = p
-	var had_legacy := false
-	if FileAccess.file_exists(SAVE_PATH):
-		var f := FileAccess.open(SAVE_PATH, FileAccess.READ)
-		var d = JSON.parse_string(f.get_as_text())
-		if d is Dictionary:
-			if d.has("evo_xp") and not d.has("legacy_xp"):   # v0.5.0 called it Evolution
-				d["legacy_xp"] = d["evo_xp"]
-			d.erase("evo_xp")
-			had_legacy = d.has("legacy_xp")
-			data.merge(d, true)
+	begin_update()
+	var saved := _read_profile(SAVE_PATH)
+	if saved.is_empty():
+		saved = _read_profile(BACKUP_PATH)
+		if FileAccess.file_exists(SAVE_PATH) or FileAccess.file_exists(BACKUP_PATH):
+			if saved.is_empty():
+				_save_blocked = true
+				save_notice = "Save unreadable. Progress is temporary. Your files have been preserved."
+			else:
+				save_notice = "Recovered progress from the last backup."
+	else:
+		_primary_valid = true
+	if saved.has("evo_xp") and not saved.has("legacy_xp"):
+		saved["legacy_xp"] = saved["evo_xp"]
+	saved.erase("evo_xp")
+	var had_legacy := saved.has("legacy_xp")
+	data.merge(saved, true)
 	var st: Dictionary = data.settings
 	for k in DEFAULT_SETTINGS:
 		if not st.has(k):
@@ -48,10 +55,18 @@ func _ready() -> void:
 		_migrate_towers()
 	if not data.has("owned_heroes"):
 		_migrate_heroes()
+	_limit_perks()
 	_boot_guard()
+	end_update()
+
+
+func _limit_perks() -> void:
+	# Reclaim only excess ranks before checking the old points economy.
+	for id in data.perks.keys():
+		if _perk_defs.has(id):
+			data.perks[id] = clampi(perk_rank(id), 0, perk_max(id))
 	if points_spent() > points_total():
-		data.perks = {}      # v0.8: points no longer come from levels, so refund perks bought that way
-		save()
+		data.perks = {}      # pre-v0.8 points came from levels
 
 
 ## Saves from before v0.5 have stars but no Legacy XP: credit those wins so testers keep their heroes.
@@ -86,10 +101,78 @@ func _map_meta() -> Dictionary:
 	return out
 
 
+const BACKUP_PATH := SAVE_PATH + ".bak"
+var _primary_valid := false
+var _save_blocked := false
+var _update_depth := 0
+var _dirty := false
+var save_notice := ""
+
+
+func _read_profile(path: String) -> Dictionary:
+	if not FileAccess.file_exists(path):
+		return {}
+	var f := FileAccess.open(path, FileAccess.READ)
+	if f == null:
+		return {}
+	var json := JSON.new()
+	if json.parse(f.get_as_text()) != OK or not json.data is Dictionary:
+		return {}
+	var profile: Dictionary = json.data
+	if not profile.has("stars") and not profile.has("unlocked"):
+		return {}
+	for key in ["settings", "perks", "stars", "scrap", "hero_xp"]:
+		if profile.has(key) and not profile[key] is Dictionary:
+			return {}
+	for key in ["unlocked", "cleared", "towers", "owned_heroes", "seen_maps", "seen_robots"]:
+		if profile.has(key) and not profile[key] is Array:
+			return {}
+	return profile
+
+
+## Group dependent changes (migrations, a match payout) into one durable update.
+func begin_update() -> void:
+	_update_depth += 1
+
+
+func end_update() -> void:
+	assert(_update_depth > 0)
+	_update_depth -= 1
+	if _update_depth == 0 and _dirty:
+		save()
+
+
 func save() -> void:
-	var f := FileAccess.open(SAVE_PATH, FileAccess.WRITE)
-	if f != null:
-		f.store_string(JSON.stringify(data))
+	_dirty = true
+	if _update_depth > 0 or _save_blocked:
+		return
+	if not _write_profile():
+		save_notice = "Unable to save progress. Check available storage."
+		push_error(save_notice)
+		return
+	_primary_valid = true
+	_dirty = false
+
+
+func _write_profile() -> bool:
+	var temp := SAVE_PATH + ".tmp"
+	var f := FileAccess.open(temp, FileAccess.WRITE)
+	if f == null:
+		return false
+	var payload := JSON.stringify(data)
+	f.store_string(payload)
+	f.flush()
+	var ok := f.get_error() == OK
+	f.close()
+	if not ok or FileAccess.get_file_as_string(temp) != payload:
+		return false
+	if _primary_valid and DirAccess.rename_absolute(SAVE_PATH, BACKUP_PATH) != OK:
+		return false
+	if DirAccess.rename_absolute(temp, SAVE_PATH) != OK:
+		if _primary_valid:
+			_primary_valid = DirAccess.rename_absolute(BACKUP_PATH, SAVE_PATH) == OK
+		return false
+	return true
 
 
 # ---------------------------------------------------------------- maps
@@ -170,17 +253,6 @@ func gfx_level() -> int:
 		var gpu := (RenderingServer.get_video_adapter_vendor() + " " + RenderingServer.get_video_adapter_name()).to_lower()
 		_auto_gfx = 1 if ("powervr" in gpu or "imagination" in gpu or "img " in gpu) else 0
 	return _auto_gfx
-
-
-# ---------------------------------------------------------------- test reset
-## Wipes all progress (maps, stars, XP, perks, Scrap, towers, heros, Time Shards, timeline)
-## but keeps settings, so the tester starts over as a brand-new player.
-func reset_progress() -> void:
-	var keep: Dictionary = data.settings.duplicate(true)
-	data = {"unlocked": ["mammoth_valley"], "stars": {}, "hero": "ugo", "tab": "", "legacy_xp": 0, "perks": {},
-		"settings": keep, "cleared": [], "timeline": 1, "towers": [], "scrap": {}, "owned_heroes": ["ugo"], "shards": 0, "hero_xp": {},
-		"seen_maps": [], "seen_robots": []}
-	save()
 
 
 # ---------------------------------------------------------------- robots seen (first-visit intro)
@@ -432,9 +504,13 @@ func perk_def(id: String) -> Dictionary:
 	return _perk_defs.get(id, {})
 
 
-## Max rank grows with each New Timeline.
+## Rank growth stops before a full refund, a free purchase, zero cooldown or hero rank 11.
+const PERK_LIMITS := {"sell": 7, "cost": 49, "ability_cd": 16, "hero_level": 9}
+
+
 func perk_max(id: String) -> int:
-	return int(perk_def(id).max) + int(legacy.timeline.max_rank_per) * (timeline() - 1)
+	var limit := int(perk_def(id).max) + int(legacy.timeline.max_rank_per) * (timeline() - 1)
+	return mini(limit, int(PERK_LIMITS.get(id, limit)))
 
 
 func buy_perk(id: String) -> bool:
