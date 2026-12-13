@@ -177,6 +177,9 @@ func _ready() -> void:
 	theme = THEMES[th_id] if THEMES.has(th_id) else EraDecor.env(th_id)
 	sim = Sim.new()
 	sim.setup(defs, map)
+	shop = ShopUI.new(self)                 # Arcade store: offers, power-ups, looks (game/shop_ui.gd)
+	shop.boot()
+	Arcade.purchases_changed.connect(shop.on_purchases_changed)
 	var hid := Progress.hero()
 	test_mode = "--demo" in OS.get_cmdline_user_args() or "--autowin" in OS.get_cmdline_user_args()
 	var forced_hero := ""
@@ -754,6 +757,7 @@ func _build_portal(p: Vector2, dir: Vector2, pi := 0) -> Node3D:
 	n.set_meta("hz", hz)
 	portal_nodes[pi] = n
 	effects.append({"node": n, "life": INF, "t": 0.0, "kind": "portal"})
+	shop.skin_portal(n)
 	return n
 
 
@@ -3484,6 +3488,7 @@ func _make_tower_visual(type: String) -> Node3D:
 	root.add_child(model)
 	_rig_model(root, model)
 	_retheme_base(model)
+	shop.skin_tower(root, type)
 	return root
 
 
@@ -3495,6 +3500,7 @@ func _make_hero_visual(id: String) -> Node3D:
 	root.add_child(model)
 	_rig_model(root, model)
 	_retheme_base(model)
+	shop.skin_hero(root, id)
 	return root
 
 
@@ -5388,7 +5394,7 @@ func _auto_start(delta: float) -> void:
 		auto_t -= delta
 		if auto_t <= 0.0:
 			auto_t = -1.0
-			sim.start_wave()
+			_start_wave()
 	else:
 		auto_t = -1.0
 
@@ -5542,7 +5548,8 @@ func _handle_events() -> void:
 				if enemy_nodes.has(ev.id):
 					enemy_nodes[ev.id].queue_free()
 					enemy_nodes.erase(ev.id)
-				_toast("-%d lives!" % ev.lives, Color(1, 0.4, 0.35))
+				if int(ev.lives) > 0:          # (a Gate Shield may have taken it all)
+					_toast("-%d lives!" % ev.lives, Color(1, 0.4, 0.35))
 				_sfx("life_lost", -4.0, 0.0, 0.3)
 				shake = maxf(shake, 0.45)
 			"fire":
@@ -5783,6 +5790,8 @@ func _handle_events() -> void:
 			"wave_start":
 				_banner("WAVE %d" % ev.wave, C_TEXT)
 				_sfx("wave_horn", -3.0, 0.03, 0.5)
+			"shielded":
+				shop.on_event(ev)
 			"wave_clear":
 				waves_cleared += 1
 				_toast("Wave %d cleared!  +%d gold" % [ev.wave, ev.bonus], C_COIN)
@@ -5791,7 +5800,7 @@ func _handle_events() -> void:
 				if not attract:
 					_show_overlay(true)
 			"defeat":
-				if not attract:
+				if not attract and not shop.offer_continue():      # the one continue comes before the defeat is settled
 					_show_overlay(false)
 	sim.events.clear()
 	if _yard_marks.size() != yard_count and _yard_terrain != null:
@@ -10725,7 +10734,7 @@ func _apply_tech() -> void:
 
 
 func _tower_open(type: String) -> bool:
-	return test_mode or attract or Progress.tower_unlocked(type)
+	return test_mode or attract or Progress.tower_access(type)
 
 
 func _fit_shop() -> void:
@@ -10761,6 +10770,7 @@ func _try_unlock(type: String) -> void:
 		_sfx("error", -4.0, 0.0)
 		_toast("Unlock the %s first (towers unlock weakest to strongest)." % str(defs.towers[nxt].name), Color(1, 0.6, 0.45))
 		toast_t = 3.5
+		shop.battle_tower_offer(type)
 		return
 	if Progress.unlock_tower(type):
 		_sfx("upgrade")
@@ -10771,6 +10781,7 @@ func _try_unlock(type: String) -> void:
 		_sfx("error", -4.0, 0.0)
 		_toast("Needs %d scrap (you have %d). Play %s maps to earn scrap." % [cost, Progress.scrap(_era()), _era()], Color(1, 0.6, 0.45))
 		toast_t = 3.5
+		shop.battle_tower_offer(type)
 
 
 func _begin_placing(type: String) -> void:
@@ -11028,7 +11039,7 @@ func _deselect() -> void:
 func _on_start_pressed() -> void:
 	if _battle_input_blocked():
 		return
-	if sim.start_wave():
+	if _start_wave():
 		_sfx("click", -6.0)
 
 
@@ -11328,6 +11339,7 @@ func _build_hud() -> void:
 		if not _battle_input_blocked():
 			_set_paused(true))
 	root.add_child(btn_pause)
+	shop.build_hud(root)
 
 	# --- right sidebar
 	var side := PanelContainer.new()
@@ -12124,6 +12136,8 @@ func _build_main_menu(root: Control) -> void:
 	var sl := _label("%s SCRAP" % era_now.to_upper(), 17, Color(0.82, 0.86, 0.92), 6)
 	sl.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
 	cur.add_child(sl)
+	if shop.offers_on():
+		cur.add_child(shop.menu_button())
 	# Settings and exit sit beside the currency counters.
 	var lcol := VBoxContainer.new()
 	lcol.set_anchors_preset(Control.PRESET_TOP_RIGHT)
@@ -12199,7 +12213,7 @@ func _hero_color(hid: String) -> Color:
 func _open_workshop(era: String, reuse: Control = null) -> void:
 	if era == "":
 		era = str(Progress.data.get("tab", ""))
-	if era == "" or not Progress.is_unlocked(_first_map_of(era)):
+	if era == "" or not Progress.era_reachable(era):
 		era = str(_map_entry(_menu_map()).get("era", "Stone Age"))
 	var dlg: Control = reuse if reuse != null and is_instance_valid(reuse) else _modal(ui_root, 0.6)
 	var box: VBoxContainer = dlg.get_meta("box")
@@ -12243,7 +12257,7 @@ func _open_workshop(era: String, reuse: Control = null) -> void:
 	tabs.size_flags_horizontal = Control.SIZE_SHRINK_CENTER
 	box.add_child(tabs)
 	for en in _eras():
-		var open := Progress.is_unlocked(_first_map_of(en))
+		var open := Progress.era_reachable(en)
 		var tb := _button(en.to_upper() if open else "LOCKED", Color(0.2, 0.36, 0.6), 17)
 		_skin_button(tb, "tab_on" if en == era else ("tab_off" if open else "grey"))      # v0.9.92: gold = the open tab
 		tb.custom_minimum_size = Vector2(230, 44)
@@ -12273,7 +12287,7 @@ func _open_workshop(era: String, reuse: Control = null) -> void:
 		var own := Progress.tower_unlocked(tid)
 		var cost := Progress.tower_scrap_cost(tid)
 		var card := PanelContainer.new()
-		card.add_theme_stylebox_override("panel", _card_sb("card" if own else "card_dim", 16))
+		card.add_theme_stylebox_override("panel", _card_sb("card" if own or Progress.tower_access(tid) else "card_dim", 16))
 		card.custom_minimum_size = Vector2(300, 430)
 		cards.add_child(card)
 		var v := VBoxContainer.new()
@@ -12327,6 +12341,7 @@ func _open_workshop(era: String, reuse: Control = null) -> void:
 					_sfx("upgrade")
 					_open_workshop(era, dlg))
 			slot.add_child(ub)
+		shop.workshop_offer(v, tid, func(): _open_workshop(era, dlg))
 	if OS.is_debug_build() and "--test-controls" in OS.get_cmdline_user_args():
 		var cheat := _button("+300 SCRAP (test)", Color(0.35, 0.3, 0.45), 18)
 		cheat.custom_minimum_size = Vector2(260, 52)
@@ -12371,7 +12386,8 @@ func _fill_hero_picker(box: VBoxContainer) -> void:
 	var cur := Progress.hero()
 	if not defs.heroes.heroes.has(cur) or not Progress.hero_owned(cur):
 		cur = "ugo"
-		Progress.set_hero(cur)
+		if not shop.offers_on():          # (in the Arcade a bought hero may still be on its way: keep the choice)
+			Progress.set_hero(cur)
 	for hid in defs.heroes.heroes:
 		var hd: Dictionary = defs.heroes.heroes[hid]
 		var owned := Progress.hero_owned(hid)
@@ -12402,6 +12418,7 @@ func _fill_hero_picker(box: VBoxContainer) -> void:
 		tile.add_theme_constant_override("separation", 6)
 		tile.add_child(hb)
 		tile.add_child(_hero_price_button(hd, box, Vector2(150, 52), 20))
+		shop.hero_tile_offer(tile, hid, box)
 		hrow.add_child(tile)
 	var hd2: Dictionary = defs.heroes.heroes[cur]
 	var now := _label("Playing as: %s, %s" % [hd2.name, hd2.title], 22, C_GOLD, 6)
@@ -12637,6 +12654,7 @@ func _fill_model_viewer(svc: SubViewportContainer, path: String) -> void:
 	var model: Node3D = _inst(path, true)
 	holder.add_child(model)
 	_rig_model(holder, model)
+	shop.tint_viewer_model(svc, model)
 	var box := AABB()
 	var first := true
 	for mi in model.find_children("*", "MeshInstance3D", true, false):
@@ -13405,6 +13423,7 @@ func _tower_detail(tid: String) -> void:
 	sub.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	sub.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	box.add_child(sub)
+	shop.tower_detail_offer(box, tid)
 	var row := HFlowContainer.new()
 	row.alignment = FlowContainer.ALIGNMENT_CENTER
 	row.add_theme_constant_override("h_separation", 26)
@@ -13605,6 +13624,7 @@ func _hero_detail(hid: String, picker_box: VBoxContainer) -> void:
 		var avail := Progress.hero_available(hd)
 		var have := Progress.shards()
 		btns.add_child(_hero_price_button(hd, picker_box, Vector2(420, 92), 32))
+		shop.hero_detail_offer(btns, hid, picker_box, dlg)
 		var back2 := _button("BACK", Color(0.24, 0.3, 0.44), 30)
 		back2.custom_minimum_size = Vector2(240, 92)
 		back2.pressed.connect(func():
@@ -13704,7 +13724,7 @@ func _build_map_select(root: Control) -> void:
 		for m in Defs.map_list():
 			if str(m.era) != era_name:
 				continue
-			era_open = era_open or Progress.is_unlocked(m.id)
+			era_open = era_open or Progress.can_play(m.id)
 			_map_card(row, m)
 		if era_open and default_tab == "":
 			pass
@@ -13719,7 +13739,7 @@ func _build_map_select(root: Control) -> void:
 			ntag.position = Vector2(170, -22)
 			tbtn.add_child(ntag)
 		if era_open:
-			if default_tab == "" or not Progress.is_unlocked(_first_map_of(default_tab)):
+			if default_tab == "" or not Progress.era_reachable(default_tab):
 				default_tab = era_name
 	var show_tab := func(era_name: String) -> void:
 		for k in rows:
@@ -13779,6 +13799,10 @@ func _build_map_select(root: Control) -> void:
 		_sfx("click")
 		_open_legacy())
 	brow.add_child(m_legacy)
+	if shop.offers_on():
+		var m_shop: Button = shop.menu_button()
+		m_shop.custom_minimum_size = Vector2(200, 60)
+		brow.add_child(m_shop)
 	var m_set := _button("SETTINGS", Color(0.36, 0.32, 0.4), 22)
 	m_set.custom_minimum_size = Vector2(220, 60)
 	m_set.pressed.connect(func():
@@ -13830,7 +13854,7 @@ func _first_map_of(era_name: String) -> String:
 
 func _map_card(row: HBoxContainer, m: Dictionary) -> void:
 	var mid: String = m.id
-	var unlocked := Progress.is_unlocked(mid)
+	var unlocked := Progress.can_play(mid)
 	var card := PanelContainer.new()
 	card.add_theme_stylebox_override("panel", _card_sb("card" if unlocked else "card_dim", 16))
 	card.custom_minimum_size = Vector2(390, 0)
@@ -13879,6 +13903,7 @@ func _map_card(row: HBoxContainer, m: Dictionary) -> void:
 		Progress.current_map = mid
 		Packs.travel())
 	v.add_child(go)
+	shop.map_card_offer(v, mid)
 
 
 func _modal(root: Control, dim := 0.45) -> Control:
@@ -14167,7 +14192,8 @@ func _banner(text: String, col: Color) -> void:
 	if attract:
 		return
 	banner.text = text
-	banner.add_theme_color_override("font_color", col)
+	banner.add_theme_color_override("font_color", shop.banner_color(col))
+	banner.add_theme_color_override("font_outline_color", shop.banner_outline())
 	banner_t = 1.6
 
 
@@ -14217,6 +14243,7 @@ func _update_hud(delta: float) -> void:
 	hud_top.visible = started
 	hud_side.visible = started
 	btn_pause.visible = started and not paused and not overlay.visible and detail_open == 0
+	shop.tick_hud()
 	lbl_gold.text = str(sim.gold)
 	lbl_lives.text = str(sim.lives)
 	lbl_wave.text = ("%d/%d" % [sim.wave, sim.total_waves]) if not (sim.endless or sim.wave > sim.total_waves) else ("%d  ENDLESS" % sim.wave)
@@ -14258,6 +14285,7 @@ func _update_hud(delta: float) -> void:
 
 func _show_overlay(won: bool) -> void:
 	_cancel_placing()
+	shop.submit_score()
 	var earned := 0
 	var newly := ""
 	Progress.begin_update()
@@ -14489,6 +14517,7 @@ func _results_actions_page(box: VBoxContainer, won: bool, newly: String) -> void
 		Packs.travel())
 	if won and not demo and Progress.can_new_timeline(map_order):
 		add.call("BEGIN A NEW TIMELINE", Color(0.5, 0.2, 0.62), func(): _confirm_new_timeline())
+	shop.results_bonus(box)
 	_results_prep(box, won, newly)
 
 
@@ -15592,10 +15621,12 @@ func _award(won: bool) -> Array:
 	var meta := _map_meta()
 	var scrap := 0
 	var shards := 0
+	var combat_shards := 0             # (the Time Shard Bonus matches these: no first-clear, no level-up shards)
 	var new_waves := waves_cleared - xp_waves_awarded
 	if new_waves > 0 and not sim.endless:
 		scrap += Progress.match_scrap(meta, new_waves, false, false)
 		shards += Progress.match_shards(meta, new_waves, false, false)
+		combat_shards += Progress.match_shards(meta, new_waves, false, false)
 	xp_waves_awarded = waves_cleared
 	var fc := false
 	if won and not xp_win_awarded:
@@ -15603,6 +15634,7 @@ func _award(won: bool) -> Array:
 		fc = first_clear
 		scrap += Progress.match_scrap(meta, 0, true, first_clear)
 		shards += Progress.match_shards(meta, 0, true, first_clear)
+		combat_shards += Progress.match_shards(meta, 0, true, false)
 	# hero XP: only from robots the hero destroyed itself
 	var hxp := int(sim.hero_kill_xp - hero_xp_awarded)
 	hero_xp_awarded = sim.hero_kill_xp
@@ -15629,7 +15661,24 @@ func _award(won: bool) -> Array:
 		out.append({"title": "TIME SHARDS", "icon": ICON_SHARD, "amount": "+%d" % shards, "col": Color(0.82, 0.74, 1.0),
 			"text": "Crystals from the time rift%s. Spend them on new heroes on the HEROES screen. They never reset. You now have %d." % [" (includes the first-clear bonus)" if fc else "", Progress.shards()]})
 	Progress.end_update()
+	shop.note_award(scrap, combat_shards, maxi(0, hxp))
 	return out
+
+
+# ---------------------------------------------------------------- Arcade store hooks (game/store.gd, game/shop_ui.gd)
+const ShopUI := preload("res://game/shop_ui.gd")
+var shop                       # the store's screens, this battle's power-ups and the rewind checkpoint
+
+
+## Online rooms use no paid effects. The multiplayer build overrides this; solo play is never online.
+func _is_online() -> bool:
+	return false
+
+
+## Every wave start goes through here: right before it, on a clear field, the rewind checkpoint is taken.
+func _start_wave() -> bool:
+	shop.note_wave_start()
+	return sim.start_wave()
 
 
 func _open_legacy() -> void:

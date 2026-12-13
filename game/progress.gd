@@ -2,6 +2,7 @@
 ## (unlocks, best stars, chosen hero, settings and the persistent Legacy level + perk tree).
 extends Node
 
+const Store := preload("res://game/store.gd")   # Fizz purchases: asked from the Arcade, never saved here
 const SAVE_PATH := "user://save.json"
 const DEFAULT_SETTINGS := {"music": 0.7, "sfx": 1.0, "auto_start": true, "shake": true, "popups": true, "glow": true, "ui_scale": 1.15, "gfx": -1, "place_mode": 0}
 const GFX_NAMES := ["FULL", "SAFE", "MINIMAL"]
@@ -180,6 +181,19 @@ func is_unlocked(map_id: String) -> bool:
 	return map_id in data.unlocked
 
 
+## Playable now: unlocked in the campaign, or bought in the Arcade store (a purchase gives no stars or clears).
+func can_play(map_id: String) -> bool:
+	return is_unlocked(map_id) or Store.map_bought(map_id)
+
+
+## Any map of this age playable (its tabs open in the menus).
+func era_reachable(era: String) -> bool:
+	for m in _map_meta().values():
+		if str(m.era) == era and can_play(str(m.id)):
+			return true
+	return false
+
+
 func stars(map_id: String) -> int:
 	return int(data.stars.get(map_id, 0))
 
@@ -201,7 +215,8 @@ func record_win(map_id: String, lives_lost: int, map_order: Array) -> Array:
 		data.cleared.append(map_id)
 	var unlocked := ""
 	var i := map_order.find(map_id)
-	if i != -1 and i + 1 < map_order.size() and not is_unlocked(map_order[i + 1]):
+	# a map opened only by a store purchase is no shortcut: winning there doesn't open the next one
+	if i != -1 and is_unlocked(map_id) and i + 1 < map_order.size() and not is_unlocked(map_order[i + 1]):
 		data.unlocked.append(map_order[i + 1])
 		unlocked = map_order[i + 1]
 	save()
@@ -351,7 +366,7 @@ func hero_unlocked(hero_def: Dictionary) -> bool:
 
 
 func hero_owned(id: String) -> bool:
-	return id in data.get("owned_heroes", []) or id in workshop.shards.free_heroes
+	return id in data.get("owned_heroes", []) or id in workshop.shards.free_heroes or Store.hero_bought(id)
 
 
 ## Heroes go on sale once the player reaches their age (any map of that age unlocked).
@@ -609,6 +624,12 @@ func tower_scrap_cost(tid: String) -> int:
 
 func tower_unlocked(tid: String) -> bool:
 	return tower_scrap_cost(tid) == 0 or tid in data.get("towers", [])
+
+
+## Can be built in battle: unlocked with Scrap, or its blueprint bought in the Arcade store. Only Scrap unlocks count
+## toward the Workshop tech bonus (era_unlocked_count / tech_mult use tower_unlocked).
+func tower_access(tid: String) -> bool:
+	return tower_unlocked(tid) or Store.tower_bought(tid)
 
 
 ## The era's tower that can be bought next ("" when all are unlocked).

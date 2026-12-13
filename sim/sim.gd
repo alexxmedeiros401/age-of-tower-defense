@@ -420,16 +420,16 @@ func upgrade_options(t: Dictionary) -> Array:
 	var def: Dictionary = defs.towers[t.type]
 	if t.level < 2:
 		var tier: Dictionary = def.tiers[t.level]
-		return [{"key": "", "name": tier.name, "cost": _discount(int(tier.cost)), "desc": tier.desc}]
+		return [{"key": "", "name": tier.name, "cost": _credit(_discount(int(tier.cost))), "desc": tier.desc}]
 	if t.level == 2:
 		var out := []
 		for k in ["A", "B"]:
 			var br: Dictionary = def.branches[k]
-			out.append({"key": k, "name": br.name, "cost": _discount(int(br.tiers[0].cost)), "desc": br.desc, "branch_pick": true})
+			out.append({"key": k, "name": br.name, "cost": _credit(_discount(int(br.tiers[0].cost))), "desc": br.desc, "branch_pick": true})
 		return out
 	if t.level < 5:
 		var tier2: Dictionary = def.branches[t.branch].tiers[t.level - 2]
-		return [{"key": t.branch, "name": tier2.name, "cost": _discount(int(tier2.cost)), "desc": tier2.desc}]
+		return [{"key": t.branch, "name": tier2.name, "cost": _credit(_discount(int(tier2.cost))), "desc": tier2.desc}]
 	return []
 
 
@@ -443,6 +443,7 @@ func upgrade_tower(id: int, key: String = "") -> bool:
 				return false
 			gold -= opt.cost
 			t.spent += opt.cost
+			upgrade_credit = 0          # a Field Engineer credit covers one upgrade
 			if t.level == 2:
 				t.branch = key
 			t.level += 1
@@ -985,7 +986,7 @@ func _effective_stats(t: Dictionary) -> Dictionary:
 				spd += float(au.get("speed", 0.0)) + float(au.get("speed_per_level", 0.0)) * lv
 				rng_mult += float(au.get("range", 0.0)) + float(au.get("range_per_level", 0.0)) * lv
 				t.buffed = true
-	var fury := tick < fury_until and not is_hero
+	var fury := (tick < fury_until or tick < spark_until) and not is_hero
 	if not t.buffed and not fury:
 		return s
 	var out: Dictionary = s.duplicate()
@@ -993,7 +994,7 @@ func _effective_stats(t: Dictionary) -> Dictionary:
 	out.range = float(s.range) * rng_mult
 	var cdm := 1.0 - spd
 	if fury:
-		cdm /= 1.0 + fury_speed
+		cdm /= 1.0 + _haste()
 		t.buffed = true
 	out.cooldown = float(s.cooldown) * cdm
 	return out
@@ -1141,6 +1142,7 @@ func step() -> void:
 		if e.dist >= float(paths[e.pi].length):
 			e.alive = false
 			var loss: int = mini(int(d.leak), lives)
+			loss = _shield_leak(loss)
 			lives -= loss
 			stats.leaked += 1
 			events.append({"e": "leak", "id": e.id, "lives": loss, "type": e.type, "hp": e.hp, "max_hp": e.max_hp})
@@ -1200,6 +1202,7 @@ func step() -> void:
 
 ## Cloaked robots become targetable for 2 s when inside the range of a Control tower, a spotter (detect) or the hero.
 func _reveal_cloaked() -> void:
+	_beacon_reveal()
 	var any := false
 	for e in enemies:
 		if e.alive and e.cloak:
@@ -1278,3 +1281,131 @@ func _impact(p: Dictionary, direct) -> void:
 	events.append({"e": "impact", "pid": p.id, "pos": p.pos, "splash": splash, "crit": p.get("crit", false),
 		"tower": int(src.get("tower_id", -1)), "dtype": str(src.get("dtype", "")),
 		"eid": int(direct.id) if direct != null else -1})        # (tower, dtype, the robot hit: for the visuals)
+
+
+# ---------------------------------------------------------------- Arcade power-ups and the wave rewind (solo only)
+# Small, deterministic effects the game applies when a power-up is bought (game/store.gd lists them). They live here
+# so a replay of the same inputs gives the same match.
+var spark_until := 0          # Forge Spark: towers attack faster until this tick
+var spark_speed := 0.0
+var beacon_until := 0         # Rift Beacon: cloaked robots stay revealed until this tick
+var gate_shield := 0          # Gate Shield: lives of leak damage still to absorb
+var upgrade_credit := 0       # Field Engineer: gold off the next tower upgrade
+
+
+func add_gold(n: int) -> void:
+	gold += maxi(0, n)
+
+
+## Every robot on the field slows down (bosses get half, as with every slow). Stronger slows keep their timer.
+func slow_all(amount: float, secs: float) -> int:
+	var n := 0
+	for e in enemies:
+		if e.alive:
+			_apply_slow(e, amount, secs)
+			n += 1
+	return n
+
+
+## Cloaked robots, including ones that come out of the portal meanwhile, can be targeted for secs.
+func reveal_all(secs: float) -> void:
+	beacon_until = maxi(beacon_until, tick + int(round(secs / TICK)))
+	_beacon_reveal()
+
+
+func _beacon_reveal() -> void:
+	if tick >= beacon_until:
+		return
+	for e in enemies:
+		if e.alive and e.cloak:
+			if tick >= e.revealed_until:
+				events.append({"e": "reveal", "id": e.id})
+			e.revealed_until = maxi(e.revealed_until, beacon_until)
+
+
+## The next `lives` lives of leak damage are absorbed. It can't revive a base that has already fallen.
+func add_gate_shield(n: int) -> bool:
+	if lives <= 0 or match_over():
+		return false
+	gate_shield += maxi(0, n)
+	return true
+
+
+func _shield_leak(loss: int) -> int:
+	if gate_shield <= 0 or loss <= 0:
+		return loss
+	var soak := mini(gate_shield, loss)
+	gate_shield -= soak
+	events.append({"e": "shielded", "lives": soak, "left": gate_shield})
+	return loss - soak
+
+
+## Towers attack (1 + speed) times as fast for secs. With Forge Fury active only the stronger of the two applies.
+func haste(speed: float, secs: float) -> void:
+	spark_speed = maxf(speed, spark_speed if tick < spark_until else 0.0)
+	spark_until = maxi(spark_until, tick + int(round(secs / TICK)))
+
+
+func _haste() -> float:
+	var h := fury_speed if tick < fury_until else 0.0
+	if tick < spark_until:
+		h = maxf(h, spark_speed)
+	return h
+
+
+func add_upgrade_credit(n: int) -> void:
+	upgrade_credit = maxi(upgrade_credit, n)
+
+
+func _credit(cost: int) -> int:
+	return maxi(0, cost - upgrade_credit)
+
+
+## Pulls up to n robots (never bosses) back frac of their route, nearest the base first. HP and rewards stay.
+## Returns their ids.
+func recall(n: int, frac: float) -> Array:
+	var list := enemies.filter(func(e): return e.alive and not e.boss)
+	list.sort_custom(func(a, b): return remaining(a) < remaining(b))
+	var ids := []
+	for i in mini(n, list.size()):
+		var e: Dictionary = list[i]
+		e.dist = maxf(SPAWN_DIST, float(e.dist) - float(paths[e.pi].length) * frac)
+		e.pos = pos_at(e.dist, e.pi)
+		e.prev_pos = e.pos
+		e.hidden = (not e.flying) and bool(zone_at(e.dist, e.pi)[1])
+		ids.append(e.id)
+	if not ids.is_empty():
+		events.append({"e": "recall", "ids": ids})
+	return ids
+
+
+## No robot on the field or still to come: a safe point for the rewind checkpoint.
+func field_clear() -> bool:
+	return spawn_queue.is_empty() and _alive_enemies().is_empty() and not match_over()
+
+
+## Everything that changes during a match, deep-copied (maps, defs and paths are fixed and stay shared). Reads the
+## script's own variables, so state added later is included without editing this list.
+const _SNAP_SKIP := ["defs", "map", "paths", "path", "cum_len", "path_length", "blockers", "rivers", "hero_def", "hero_levels", "events"]
+func snapshot() -> Dictionary:
+	var snap := {"_rng_seed": rng.seed, "_rng_state": rng.state}
+	for p in get_property_list():
+		if not (int(p.usage) & PROPERTY_USAGE_SCRIPT_VARIABLE) or str(p.name) in _SNAP_SKIP:
+			continue
+		var v = get(p.name)
+		if v is Object:
+			continue
+		snap[p.name] = v.duplicate(true) if (v is Dictionary or v is Array) else v
+	snap.projectiles = []         # a safe point has nothing left to hit
+	return snap
+
+
+func restore(snap: Dictionary) -> void:
+	for k in snap:
+		if str(k).begins_with("_rng"):
+			continue
+		var v = snap[k]
+		set(k, v.duplicate(true) if (v is Dictionary or v is Array) else v)
+	rng.seed = int(snap._rng_seed)
+	rng.state = int(snap._rng_state)
+	events.clear()
