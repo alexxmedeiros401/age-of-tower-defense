@@ -14,6 +14,7 @@ import fnmatch
 import glob
 import json
 import os
+from pathlib import Path
 import re
 import sys
 
@@ -24,8 +25,8 @@ DIRS = ["assets/towers", "assets/heroes", "assets/robots", "assets/decor"]
 
 def load_rules(root=ROOT):
     """[(kind, pattern, size, normal)] with {boss} spelled out from data/enemies.json."""
-    budget = json.load(open(os.path.join(root, "tools", "art_budget.json")))
-    enemies = json.load(open(os.path.join(root, "data", "enemies.json")))
+    budget = json.loads(Path(root, "tools", "art_budget.json").read_text(encoding="utf8"))
+    enemies = json.loads(Path(root, "data", "enemies.json").read_text(encoding="utf8"))
     bosses = sorted(k for k, v in enemies.items() if v.get("boss"))
     rules = []
     for r in budget["rules"]:
@@ -57,7 +58,7 @@ def main():
     for d in DIRS:
         for imp in sorted(glob.glob(os.path.join(ROOT, d, "*.import"))):
             rel = os.path.relpath(imp, ROOT)[:-len(".import")].replace(os.sep, "/")
-            text = open(imp, encoding="utf-8").read()
+            text = Path(imp).read_text(encoding="utf8")
             new = text
             if rel.endswith(".glb"):
                 new = set_param(new, "import_script/path", '"%s"' % IMPORT_SCRIPT)
@@ -76,7 +77,7 @@ def main():
             if new != text:
                 changed.append(rel)
                 if not check:
-                    open(imp, "w", encoding="utf-8").write(new)
+                    Path(imp).write_text(new, encoding="utf8")
     if "--report" in sys.argv:
         print("%-8s %9s %10s" % ("kind", "textures", "ships as"))
         for kind, (n, b) in sorted(by_kind.items(), key=lambda kv: -kv[1][1]):

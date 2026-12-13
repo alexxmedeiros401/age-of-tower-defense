@@ -35,8 +35,10 @@ folders that ship as packs). `build_web.py` refuses to run if that list and `pac
   mounts them with `ProjectSettings.load_resource_pack()`, and deletes the packs the next map doesn't need.
   `Packs.split` is true only in builds made with the web presets (custom feature `packs`).
 - `game/loading.gd`: the screen between maps. Every scene change in game.gd goes through `Packs.travel()`.
-- Menus: map cards use `assets/ui/thumb_<map>.jpg` (`tools/gen_thumbs.py`; rerun it when a ground changes);
-  a tower or hero card shows the portrait while its model's pack arrives.
+- Map cards and unlock screens use 960 × 512 views of the playable scenes (`assets/ui/thumb_<map>.jpg`).
+  After changing a route, terrain or scenery, run `python3 tools/gen_thumbs.py --godot PATH` on an imported
+  desktop project with a graphics device, then re-import. Use `--only mammoth_valley` to refresh one card.
+  A tower or hero card shows the portrait while its model's pack arrives.
 
 Two things worth knowing before changing the loader:
 
@@ -49,6 +51,10 @@ Two things worth knowing before changing the loader:
 
 `build_web.py` fails when a file is in two packs, when the core holds art that belongs in a pack, when a packed
 resource points at a file neither its own pack nor the core has, or when the start chunk is over 64 MB.
+The exporter reads each model’s named images from its GLB, applies the same normal-map rules as the
+post-import script and includes the required texture files explicitly. The checker expects those files
+and their import targets in the same pack. This also works when the editor cache has lost dependency
+information and the compressed scene contains no readable texture paths.
 
 To play the split build on a PC without a browser (the packs are read from the folder instead of fetched):
 

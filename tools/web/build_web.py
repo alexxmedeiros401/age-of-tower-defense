@@ -9,7 +9,7 @@
 What it does (pack_plan.py decides what goes where):
   1. exports the core with the preset as it stands (its exclude_filter keeps the pack art out);
   2. exports each pack with `godot --export-pack` from a preset made for it (export_filter="resources" with
-     the pack's files; Godot adds what they depend on). Those presets only exist in export_presets.cfg while
+     the pack's files and the model textures kept by the art budget). Those presets only exist in export_presets.cfg while
      this runs: the file is put back as it was afterwards;
   3. checks the result: nothing in two packs, nothing in the core that belongs in a pack, and no resource
      pointing at a file its own pack or the core doesn't have;
@@ -23,16 +23,19 @@ import argparse
 import hashlib
 import json
 import os
+from pathlib import Path
 import re
 import shutil
 import struct
 import subprocess
 import sys
 
-sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from pack_plan import make_plan, CORE_EXCLUDES, CHUNK_IDS  # noqa: E402
-
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, os.path.join(ROOT, "tools"))
+from pack_plan import make_plan, CORE_EXCLUDES, CHUNK_IDS  # noqa: E402
+from art_budget import load_rules, rule_for  # noqa: E402
+
 MB = 1024 * 1024
 START_LIMIT = 64 * MB           # Homebrew Arcade: the start chunk (homebrewt src/pack.ts START_CHUNK_MAX)
 PRESETS = os.path.join(ROOT, "export_presets.cfg")
@@ -106,13 +109,47 @@ def preset_block(text, name):
     raise SystemExit('export_presets.cfg has no preset named "%s"' % name)
 
 
+def model_textures(model, rules):
+    """List the imported textures for a GLB even when the editor's dependency cache is empty.
+
+    The assets embed named images. Godot extracts each beside its model as <model>_<image>.<ext>.
+    Read only the first GLB chunk (JSON). Packed scenes are compressed so refs_of cannot see these paths.
+    """
+    rel = model[len("res://"):]
+    with open(os.path.join(ROOT, rel), "rb") as f:
+        header = f.read(20)
+        if len(header) != 20:
+            raise SystemExit("%s: incomplete GLB header" % model)
+        magic, version, _, length, kind = struct.unpack("<4sIII4s", header)
+        if magic != b"glTF" or version != 2 or kind != b"JSON":
+            raise SystemExit("%s: expected a GLB 2.0 JSON header" % model)
+        images = json.loads(f.read(length)).get("images", [])
+    for image in images:
+        ext = {"image/jpeg": "jpg", "image/png": "png", "image/webp": "webp"}.get(image.get("mimeType"))
+        if not ext or not image.get("name") or "bufferView" not in image:
+            raise SystemExit("%s: expected named embedded textures" % model)
+        path = "%s_%s.%s" % (rel[:-4], image["name"], ext)
+        rule = rule_for(path, rules)
+        if image["name"].endswith("_normal") and rule and not rule[2]:
+            continue  # removed by tools/art_budget_import.gd
+        if not os.path.isfile(os.path.join(ROOT, path)):
+            raise SystemExit("%s: missing %s, re-import the model" % (model, path))
+        yield "res://" + path
+
+
+def add_textures(plan):
+    rules = load_rules(ROOT)
+    for pack in plan["packs"]:
+        pack["textures"] = sorted({t for r in pack["roots"] if r.endswith(".glb") for t in model_textures(r, rules)})
+
+
 def with_pack_presets(text, base_name, packs):
     count = len(re.findall(r"^\[preset\.\d+\]$", text, re.M))
     _, _, opts = preset_block(text, base_name)
     out = [text.rstrip("\n") + "\n"]
     for i, p in enumerate(packs):
         n = count + i
-        files = ", ".join('"%s"' % r for r in p["roots"])
+        files = ", ".join('"%s"' % r for r in p["roots"] + p["textures"])
         out.append('\n[preset.%d]\n\nname="pack:%s"\nplatform="Web"\nrunnable=false\nexport_filter="resources"\n'
                    'export_files=PackedStringArray(%s)\ninclude_filter=""\nexclude_filter=""\nexport_path=""\n'
                    '\n[preset.%d.options]\n%s' % (n, p["id"], files, n, opts.rstrip("\n") + "\n"))
@@ -135,21 +172,22 @@ def export_all(args, plan):
         if unknown:
             raise SystemExit("no such pack: %s" % ", ".join(sorted(unknown)))
         packs = [p for p in packs if p["id"] in want]
-    original = open(PRESETS, encoding="utf-8").read()
+    original_bytes = Path(PRESETS).read_bytes()
+    original = original_bytes.decode("utf8").replace("\r\n", "\n")
     _, head, _ = preset_block(original, args.preset)
     excl = re.search(r'^exclude_filter="(.*)"$', head, re.M).group(1)
     missing = [g for g in CORE_EXCLUDES if g not in [x.strip() for x in excl.split(",")]]
     if missing:
         raise SystemExit('preset "%s": exclude_filter must list %s (the art that ships in packs)' % (args.preset, ", ".join(missing)))
     os.makedirs(out, exist_ok=True)
-    open(os.path.join(ROOT, "build", ".gdignore"), "a").close()
+    Path(ROOT, "build", ".gdignore").touch(exist_ok=True)
     if not args.only and not args.skip_core:
         print("core ...", flush=True)
         code, bad = godot(["--export-release", args.preset, os.path.join(out, "index.html")], args.godot)
         if code != 0 or not os.path.exists(os.path.join(out, "index.pck")):
             raise SystemExit("core export failed:\n" + "\n".join(bad))
     try:
-        open(PRESETS, "w", encoding="utf-8").write(with_pack_presets(original, args.preset, packs))
+        Path(PRESETS).write_text(with_pack_presets(original, args.preset, packs), encoding="utf8")
         for i, p in enumerate(packs):
             dest = os.path.join(out, "packs", p["file"])
             os.makedirs(os.path.dirname(dest), exist_ok=True)
@@ -160,7 +198,7 @@ def export_all(args, plan):
                 raise SystemExit("pack %s failed:\n%s" % (p["id"], "\n".join(bad)))
             print("[%3d/%d] %-30s %6.2f MB" % (i + 1, len(packs), p["file"], os.path.getsize(dest) / MB), flush=True)
     finally:
-        open(PRESETS, "w", encoding="utf-8").write(original)
+        Path(PRESETS).write_bytes(original_bytes)
 
 
 def check_and_index(args, plan):
@@ -199,28 +237,35 @@ def check_and_index(args, plan):
         for p, size, data in files:
             if p in mine:
                 all_refs.append((pk["id"], p, refs_of(p, data), mine))
+        # Check the import descriptors even if neither the packed scene nor the editor cache
+        # contains a searchable path. Each root and each of its textures belongs to this pack.
+        for res in pk["roots"] + pk["textures"]:
+            rel = res[len("res://"):]
+            if rel not in mine and rel + ".import" not in mine:
+                errors.append("%s is missing %s" % (pk["id"], rel))
         for r in pk["roots"]:
             index["roots"][r] = pk["id"]
         sizes[pk["id"]] = os.path.getsize(path)
         index["packs"][pk["id"]] = {"file": pk["file"], "bytes": sizes[pk["id"]],
-                                    "sha": hashlib.sha256(open(path, "rb").read()).hexdigest()[:16]}
+                                    "sha": hashlib.sha256(Path(path).read_bytes()).hexdigest()[:16]}
     for pid, p, refs, mine in all_refs:
         for r in refs:
             if r in mine or r in core_paths or not ("." in os.path.basename(r)):
                 continue
             if r in owner:
                 errors.append("%s (in %s) needs %s, which is in %s" % (p, pid, r, owner[r]))
-            elif os.path.exists(os.path.join(ROOT, r)) and r + ".import" not in mine and r + ".remap" not in mine \
-                    and r + ".import" not in core_paths and r + ".remap" not in core_paths:
+            elif (r.startswith(".godot/imported/") or os.path.exists(os.path.join(ROOT, r))) and not any(
+                    r + ending in mine or r + ending in core_paths for ending in (".import", ".remap")):
                 errors.append("%s (in %s) needs %s, which no pack holds" % (p, pid, r))
     for p, size, data in core:
         for r in refs_of(p, data):
             if r in owner:
                 errors.append("core file %s needs %s, which is only in %s" % (p, r, owner[r]))
-    version = re.search(r'config/version="([^"]+)"', open(os.path.join(ROOT, "project.godot")).read()).group(1)
+    version = re.search(r'config/version="([^"]+)"', Path(ROOT, "project.godot").read_text(encoding="utf8")).group(1)
     index["version"] = version
-    with open(os.path.join(out, "packs", "index.json"), "w") as f:
-        json.dump(index, f, separators=(",", ":"), sort_keys=True)
+    if not errors:
+        with open(os.path.join(out, "packs", "index.json"), "w") as f:
+            json.dump(index, f, separators=(",", ":"), sort_keys=True)
     return errors, sizes
 
 
@@ -266,17 +311,18 @@ def main():
     ap.add_argument("--check", action="store_true", help="don't export: check and report the build that's there")
     args = ap.parse_args()
     plan = make_plan(ROOT)
+    add_textures(plan)
     if not args.check:
         if not shutil.which(args.godot) and not os.path.exists(args.godot):
             raise SystemExit("Godot not found (--godot PATH or GODOT=PATH)")
         export_all(args, plan)
     errors, sizes = check_and_index(args, plan)
-    total = report(args, plan, sizes)
     if errors:
         print("\nPROBLEMS (%d)" % len(errors))
         for e in errors[:40]:
             print("  - " + e)
         sys.exit(1)
+    total = report(args, plan, sizes)
     if total > START_LIMIT:
         print("\nThe start chunk is over the arcade's limit.")
         sys.exit(1)

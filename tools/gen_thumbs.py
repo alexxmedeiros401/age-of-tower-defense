@@ -1,24 +1,58 @@
 #!/usr/bin/env python3
-"""Map thumbnails for the menus: assets/ui/thumb_<map>.jpg, each map's painted ground made small.
+"""Render the menu cards in the imported Godot project, with the same scenery as a battle.
 
-The menus used to load every map's full ground texture just to show a small picture of it. A build that ships
-its art as packs (tools/web/build_web.py) keeps the grounds in the map packs, so the menus use these instead.
-Run after a ground changes:  python3 tools/gen_thumbs.py
+    python3 tools/gen_thumbs.py [--godot PATH] [--only mammoth_valley river_delta]
+
+Use a graphical Godot editor build. The game blocks profile writes during this capture.
 """
-import json, os
-from PIL import Image
+import argparse
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import tempfile
 
-ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-SIZE = (960, 624)       # the whole ground (2560 x 1664) at 3/8: map cards show a part of it, backdrops all of it
+ROOT = Path(__file__).resolve().parents[1]
+IMPORT = """[remap]
 
-for m in json.load(open(os.path.join(ROOT, "data/maps.json")))["maps"]:
-    src = os.path.join(ROOT, "assets/textures/ground_%s.png" % m["id"])
-    im = Image.open(src).convert("RGB").resize(SIZE, Image.LANCZOS)
-    out = os.path.join(ROOT, "assets/ui/thumb_%s.jpg" % m["id"])
-    im.save(out, quality=90, optimize=True)
-    # lossy WebP inside the game: a painted photo-like picture, small on screen
-    imp = out + ".import"
-    if not os.path.exists(imp):
-        open(imp, "w").write('[remap]\n\nimporter="texture"\ntype="CompressedTexture2D"\n\n[params]\n\n'
-                             'compress/mode=1\ncompress/lossy_quality=0.82\nmipmaps/generate=false\n')
-    print("thumb", m["id"], os.path.getsize(out) // 1024, "KB")
+importer="texture"
+type="CompressedTexture2D"
+
+[params]
+
+compress/mode=1
+compress/lossy_quality=0.82
+mipmaps/generate=false
+"""
+
+
+def main():
+    maps = json.loads((ROOT / 'data/maps.json').read_text(encoding='utf8'))['maps']
+    ids = [m['id'] for m in maps]
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--godot', default=os.environ.get('GODOT', 'godot'))
+    parser.add_argument('--only', choices=ids, nargs='+')
+    args = parser.parse_args()
+    chosen = list(dict.fromkeys(args.only or ids))
+    with tempfile.TemporaryDirectory(prefix='tower-cards-') as tmp:
+        subprocess.run([args.godot, '--path', str(ROOT), '--resolution', '1920x1080',
+                        '--audio-driver', 'Dummy', '--fixed-fps', '30', '--disable-vsync',
+                        '--script', 'res://tools/gen_thumbs.gd', '--quit-after', '3600',
+                        '--', '--shoot-thumbnails', tmp, *chosen], check=True)
+        # Keep the existing cards intact if the render was interrupted.
+        files = [Path(tmp, 'thumb_' + mid + '.jpg') for mid in chosen]
+        for path in files:
+            if not path.is_file() or not path.stat().st_size:
+                raise RuntimeError('Missing card ' + path.name)
+        for path in files:
+            dest = ROOT / 'assets/ui' / path.name
+            shutil.copyfile(path, dest)
+            settings = dest.with_suffix('.jpg.import')
+            if not settings.exists():
+                settings.write_text(IMPORT, encoding='utf8')
+        print('Wrote', len(files), 'map thumbnails. Re-import before exporting.')
+
+
+if __name__ == '__main__':
+    main()

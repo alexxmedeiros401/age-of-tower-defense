@@ -18,6 +18,7 @@ the right pack. The core's side of the split is the exclude_filter of the "Web P
 export_presets.cfg (CORE_EXCLUDES below must match it; build_web.py checks).
 """
 import json
+from pathlib import Path
 import os
 import re
 
@@ -34,7 +35,7 @@ CORE_EXCLUDES = ["tests/*", "tools/*", "assets/towers/*", "assets/heroes/*", "as
 
 
 def _json(root, name):
-    with open(os.path.join(root, "data", name)) as f:
+    with open(os.path.join(root, "data", name), encoding="utf8") as f:
         return json.load(f)
 
 
@@ -71,13 +72,13 @@ def map_robots(root, map_id, era, enemies):
 
 def theme_kits(root):
     """theme -> decor kit, from game.gd's DECOR_V2 table."""
-    src = open(os.path.join(root, "game", "game.gd"), encoding="utf-8").read()
+    src = Path(root, "game", "game.gd").read_text(encoding="utf8")
     return dict(re.findall(r'^\t"([a-z_]+)": \{"kit": "([a-z_]+)"', src, re.M))
 
 
 def music_files(root):
     """era -> music file, from game.gd's music table."""
-    src = open(os.path.join(root, "game", "game.gd"), encoding="utf-8").read()
+    src = Path(root, "game", "game.gd").read_text(encoding="utf8")
     return dict(re.findall(r'"([A-Za-z ]+)": "(music_[a-z_]+\.(?:wav|ogg))"', src))
 
 

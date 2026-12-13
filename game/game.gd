@@ -2,6 +2,7 @@
 ## All game rules live in Sim; this file only reads sim state and sends player commands.
 extends Node3D
 
+const TerrainArt := preload("res://game/terrain_art.gd")
 const AgeUI := preload("res://game/age_ui.gd")
 var unit_art := preload("res://game/unit_art.gd").new()
 var stone_age := false
@@ -238,7 +239,7 @@ func _res(path: String) -> Resource:
 ## which Godot's glTF importer doesn't route to albedo on its own: switch that on for every
 ## surface that carries vertex colors (shared materials, so this runs once per model file).
 var _vc_done := {}
-func _inst(path: String) -> Node3D:
+func _inst(path: String, showcase := false) -> Node3D:
 	var model: Node3D = (_res(path) as PackedScene).instantiate()
 	if not _vc_done.has(path):
 		_vc_done[path] = true
@@ -250,8 +251,8 @@ func _inst(path: String) -> Node3D:
 				var m := mesh.surface_get_material(si) as BaseMaterial3D
 				if m != null and (mesh.surface_get_format(si) & Mesh.ARRAY_FORMAT_COLOR) != 0:
 					m.vertex_color_use_as_albedo = true
-	if path.begins_with("res://assets/towers/") or path.begins_with("res://assets/heroes/"):
-		unit_art.apply(model, path.get_file().get_basename(), Progress.gfx_level() >= 2)
+	if path.begins_with("res://assets/towers/") or path.begins_with("res://assets/heroes/") or path.begins_with("res://assets/robots/"):
+		unit_art.apply(model, Progress.gfx_level() >= 2, showcase)
 	return model
 
 
@@ -259,24 +260,14 @@ func _icon_tex(id: String) -> Texture2D:
 	return _res("res://assets/ui/icon_%s.png" % id)
 
 
-## A map's painted ground for a menu picture. Builds that ship their art as packs (game/packs.gd) keep the
-## full grounds in the map packs, so their menus show the small copy (assets/ui/thumb_<map>.jpg, made by
-## tools/gen_thumbs.py); builds in one piece show the ground itself, as before.
+## The same rendered card is available in the core on every platform. Opening map selection
+## should never load all 30 full terrain textures. Fall back for a newly authored map.
 func _menu_ground(mid: String) -> Texture2D:
 	var thumb := "res://assets/ui/thumb_%s.jpg" % mid
-	if Packs.split and ResourceLoader.exists(thumb):
+	if ResourceLoader.exists(thumb):
 		return _res(thumb) as Texture2D
 	var full := "res://assets/textures/ground_%s.png" % mid
 	return load(full) as Texture2D if Packs.has(full) else null
-
-
-## The part of a map's ground its menu card shows.
-func _map_card_tex(mid: String) -> AtlasTexture:
-	var at := AtlasTexture.new()
-	at.atlas = _menu_ground(mid)
-	var k := float(at.atlas.get_width()) / 2560.0 if at.atlas != null else 1.0
-	at.region = Rect2(312 * k, 234 * k, 1560 * k, 884 * k)
-	return at
 
 
 func _mat(key: String, color: Color, opts: Dictionary = {}) -> StandardMaterial3D:
@@ -414,48 +405,7 @@ func _build_world() -> void:
 	_frame_camera()
 	get_viewport().size_changed.connect(_frame_camera)
 
-	# painted ground: one textured plane, painted from the same map file the sim uses
-	var pm := PlaneMesh.new()
-	pm.size = GROUND_RECT.size
-	var gm := StandardMaterial3D.new()
-	gm.albedo_texture = load("res://assets/textures/ground_%s.png" % map_id)
-	gm.albedo_color = Color(0.9, 0.9, 0.88)
-	gm.roughness = 1.0
-	gm.texture_filter = BaseMaterial3D.TEXTURE_FILTER_LINEAR_WITH_MIPMAPS_ANISOTROPIC
-	var gmat: Material = gm
-	if stone_age and map_id in ["mammoth_valley", "glacier_pass"]:
-		var painted := ShaderMaterial.new()
-		painted.shader = preload("res://game/shaders/stone_ground.gdshader")
-		painted.set_shader_parameter("ground", gm.albedo_texture)
-		painted.set_shader_parameter("snow", map_id == "glacier_pass")
-		gmat = painted
-	var lava_path := "res://assets/textures/ground_%s_lava.png" % map_id
-	if Packs.has(lava_path):
-		# v0.9.21: the painted lava (cracks, molten pools) glows and flows (tools/lava_mask.py makes the mask)
-		var lg := ShaderMaterial.new()
-		lg.shader = load("res://game/shaders/ground_lava.gdshader")
-		lg.set_shader_parameter("ground", gm.albedo_texture)
-		lg.set_shader_parameter("lava_mask", load(lava_path))
-		lg.set_shader_parameter("tint", Color(1.0, 0.91, 0.79) if stone_age else gm.albedo_color)
-		gmat = lg
-	var water_path := "res://assets/textures/ground_%s_water.png" % map_id
-	if Packs.has(water_path):
-		# v0.9.28: the painted rivers, lakes and ponds move (tools/water_mask.py makes the mask and the flow map)
-		var wg := ShaderMaterial.new()
-		wg.shader = load("res://game/shaders/ground_water.gdshader")
-		wg.set_shader_parameter("ground", gm.albedo_texture)
-		wg.set_shader_parameter("water_mask", load(water_path))
-		wg.set_shader_parameter("tint", gm.albedo_color)
-		gmat = wg
-	_mi(pm, gmat, self, Vector3(GROUND_RECT.position.x + GROUND_RECT.size.x * 0.5, 0, GROUND_RECT.position.y + GROUND_RECT.size.y * 0.5))
-	var far := PlaneMesh.new()
-	far.size = Vector2(160, 120)
-	# (the ground's albedo tint applies to the far plane too, so the two meet without a step in brightness)
-	var fc := _edge_color(gm.albedo_texture, theme.far)
-	if gm.albedo_texture != null:
-		fc = Color(fc.r * gm.albedo_color.r, fc.g * gm.albedo_color.g, fc.b * gm.albedo_color.b)
-	_mi(far, _mat("far_ground", fc, {"rough": 1.0}), self, Vector3(0, -0.02, 0))
-
+	var scenery_start := get_child_count()
 	for P in sim.paths:
 		var pts: PackedVector2Array = P.pts
 		var ppi := sim.paths.find(P)
@@ -478,6 +428,16 @@ func _build_world() -> void:
 	_build_decor()
 	_build_blockers()
 	_decor_roots = get_children().slice(d0)
+	# Shade the visible path and the actual instanced scenery together on a single ground plane.
+	var terrain := TerrainArt.new()
+	var ground := PlaneMesh.new()
+	ground.size = Vector2(160.0, 120.0)
+	var ground_mat := terrain.build(map, map_id, GROUND_RECT, sim.paths, get_children().slice(scenery_start), sun, _river_gap, _yard_marks)
+	if not _yard_marks.is_empty():
+		_yard_terrain = terrain
+	_mi(ground, ground_mat, self).cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	if terrain.apron != null:
+		_mi(terrain.apron, null, self).cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	if "--export-decor" not in OS.get_cmdline_user_args():
 		_swap_baked_decor()
 		if not _v2_kit(str(map.get("theme", ""))) or bool(_decor_theme().get("ambient", false)):
@@ -613,28 +573,7 @@ func _frame_camera() -> void:
 	cam.position = target + back
 	cam.look_at(target, Vector3.UP)
 	cam_base = cam.position
-
-
-## Average color of the ground texture's outer rows, so the plane beyond it blends in on tall screens.
-func _edge_color(tex: Texture2D, fallback: Color) -> Color:
-	if tex == null:
-		return fallback
-	var img := tex.get_image()
-	if img == null:
-		return fallback
-	if img.is_compressed():
-		img.decompress()
-	var acc := Vector3.ZERO
-	var n := 0
-	var w := img.get_width()
-	var h := img.get_height()
-	for x in range(0, w, 16):
-		for y in [1, 4, h - 2, h - 5]:
-			var c := img.get_pixel(x, y)
-			acc += Vector3(c.r, c.g, c.b)
-			n += 1
-	acc /= float(maxi(n, 1))
-	return Color(acc.x, acc.y, acc.z)
+	_layout_preview_labels()
 
 
 var portal_nodes := {}      # path index -> portal root
@@ -841,7 +780,7 @@ func _portal_flash(pi: int, big := false) -> void:
 var lane_arrows: Array = []      # [{node, pi, d0, d1, off}] chevrons gliding down speed lanes
 var preview: Dictionary = {}     # the path-flow preview while it runs
 var rift_nodes := {}             # snapped position -> rift pad node
-var preview_spots: Array = []    # where preview labels already sit
+var preview_spots: Array = []    # original route anchors and deduplication keys
 
 
 func _build_path_features() -> void:
@@ -922,7 +861,7 @@ func _tunnel_look() -> Array:
 		"Iron Age", "Medieval Age":
 			return [Color(0.55, 0.55, 0.57).lerp(tint, 0.25), Color(0.40, 0.40, 0.43).lerp(tint.darkened(0.2), 0.25), "stone"]
 		"Gunpowder Age", "Industrial Age":
-			return [Color(0.58, 0.30, 0.22), Color(0.40, 0.38, 0.36), "brick"]
+			return [Color(0.49, 0.247, 0.183), Color(0.35, 0.322, 0.30), "brick"]
 		"Modern Age":
 			return [Color(0.66, 0.66, 0.64), Color(0.95, 0.75, 0.15), "concrete"]
 	return [Color(0.20, 0.22, 0.28), Color(0.25, 0.85, 1.0), "tech"]
@@ -1105,7 +1044,7 @@ func _tunnel_portal(pi: int, f0: float, f1: float, face0: bool, face1: bool, loo
 			parts[("trim" if i == 1 else "body")].append([_sph(1.0, 6), Transform3D(rb, _v3(c, rng.randf_range(0.15, 0.35)) + bs * Vector3(bx, 0.0, bz))])
 	else:
 		parts.body.append([_box(w, hh, depth), Transform3D(bs, _v3(c, hh * 0.5))])
-		parts["trim" if style in ["stone", "brick"] else "body"].append([_box(w + 0.08, 0.08, depth + 0.08), Transform3D(bs, _v3(c, hh + 0.04))])
+		_tunnel_crown(Transform3D(bs, _v3(c, hh)), w, depth, style, parts)
 	var disc := _cyl(0.74, 0.74, 0.04, 28)
 	var n_st: int = {"rock": 6, "stone": 7, "brick": 9, "concrete": 11, "tech": 7}.get(style, 7)
 	var st_w: float = {"rock": 0.34, "stone": 0.27, "brick": 0.19, "concrete": 0.25, "tech": 0.27}.get(style, 0.27)
@@ -1130,6 +1069,55 @@ func _tunnel_portal(pi: int, f0: float, f1: float, face0: bool, face1: bool, loo
 		if style == "concrete" or style == "tech":          # a hazard band / light strip across the top of the face
 			parts.trim.append([_box(w - 0.1, 0.07, 0.04), ft * Transform3D(Basis(), Vector3(0, hh - 0.1, 0.02))])
 
+
+## Taper an ordinary block into a stone coping. Its sloped faces catch the map
+## light at the overhead play angle, with the same twelve triangles as a box.
+func _capstone(w: float, h: float, d: float) -> ArrayMesh:
+	var arrays := _box(w, h, d).get_mesh_arrays()
+	var points: PackedVector3Array = arrays[Mesh.ARRAY_VERTEX]
+	var normals: PackedVector3Array = arrays[Mesh.ARRAY_NORMAL]
+	var bevel := minf(0.055, minf(d, w) * 0.15)
+	for i in points.size():
+		if points[i].y > 0.0:
+			points[i] -= Vector3(signf(points[i].x), 0.0, signf(points[i].z)) * bevel
+		if absf(normals[i].y) < 0.01:
+			normals[i] = (normals[i] + Vector3.UP * (bevel / h)).normalized()
+	arrays[Mesh.ARRAY_VERTEX] = points
+	arrays[Mesh.ARRAY_NORMAL] = normals
+	var block := ArrayMesh.new()
+	block.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, arrays)
+	return block
+
+
+## The camera sees the crown of an arch more than its face. Share the existing
+## tunnel surfaces so that the masonry joints and light strips batch with the walls.
+func _tunnel_crown(origin: Transform3D, w: float, depth: float, style: String, parts: Dictionary) -> void:
+	if style in ["stone", "brick"]:
+		# Narrow mortar beds with raised end stones and a slightly proud keystone.
+		parts.trim.append([_box(w + 0.08, 0.08, depth + 0.08), origin.translated_local(Vector3(0, 0.04, 0))])
+		var count := 7 if style == "brick" else 5
+		var step := (w + 0.02) / count
+		for i in count:
+			var x := step * (i - (count - 1) * 0.5)
+			var h := 0.16 if i == 0 or i == count - 1 else (0.125 if i * 2 == count - 1 else 0.076)
+			parts.body.append([_capstone(step - 0.019, h, depth + 0.025), origin.translated_local(Vector3(x, 0.076 + h * 0.5, 0))])
+		if style == "brick":
+			for side in [-1.0, 1.0]:
+				parts.trim.append([_box(w - 0.48, 0.062, 0.07), origin.translated_local(Vector3(0, 0.214, side * depth * 0.29))])
+		return
+	# Ribbed vent with recessed slats. The rails on either side are lit in the last two ages.
+	parts.body.append([_box(w + 0.08, 0.08, depth + 0.08), origin.translated_local(Vector3(0, 0.04, 0))])
+	parts.dark.append([_box(w * 0.48, 0.032, depth * 0.72), origin.translated_local(Vector3(0, 0.083, 0))])
+	for i in 5:
+		parts.body.append([_capstone(0.111, 0.07, depth * 0.79), origin.translated_local(Vector3((i - 2) * 0.208, 0.118, 0))])
+	for side in [-1.0, 1.0]:
+		parts.body.append([_capstone(0.36, 0.16, depth + 0.13), origin.translated_local(Vector3(side * (w * 0.5 - 0.14), 0.128, 0))])
+		parts.trim.append([_box(0.18, 0.054, depth * 0.86), origin.translated_local(Vector3(side * (w * 0.5 - 0.14), 0.213, 0))])
+		if style == "tech":
+			parts.trim.append([_box(0.095, 0.065, depth + 0.10), origin.translated_local(Vector3(side * 0.68, 0.092, 0))])
+		else:
+			for offset in [-0.24, 0.24]:
+				parts.trim.append([_box(0.18, 0.032, depth * 0.24), origin * Transform3D(Basis(Vector3.UP, 0.38), Vector3(side * 0.732, 0.093, offset * depth))])
 
 ## A time rift: a small standing portal ring. Robots walk into the purple one and out of the cyan one.
 func _rift_pad(p: Vector2, dir: Vector2, entry: bool) -> void:
@@ -1227,25 +1215,73 @@ func _path_preview(loop := false) -> void:
 				labels.append(_preview_label(rf.from, "RIFT IN", Color(0.85, 0.5, 1.0)))
 				labels.append(_preview_label(rf.to, "RIFT OUT", Color(0.4, 0.95, 1.0)))
 		if sim.paths.size() > 1:
-			labels.append(_preview_label(sim.pos_at(3.2, pi), "PORTAL %d" % (pi + 1), Color(0.6, 0.9, 1.0)))
+			# Keep vertical entrances beside the mouth even on short, turning routes.
+			var beside := absf(sim.dir_at(Sim.SPAWN_DIST, pi).y) > 0.8
+			var at := sim.pos_at(Sim.SPAWN_DIST if beside else 3.2, pi)
+			labels.append(_preview_label(at, "PORTAL %d" % (pi + 1), Color(0.6, 0.9, 1.0), beside))
 	preview = {"runners": runners, "labels": labels.filter(func(x): return x != null), "t": 0.0, "loop": loop, "gap": 0.0}
+	_layout_preview_labels()
 
 
-func _preview_label(p: Vector2, text: String, col: Color) -> Label3D:
-	var hw := 0.2 * float(text.length()) + 0.3     # rough half width of the text in world units
-	for o in preview_spots:                        # the same note twice close together: show it once
-		if o[1] == text and (o[0] as Vector2).distance_to(p) < 4.0:
+## Lay out the guide in screen space. A label's anchor always stays on its
+## original route, even when the window or HUD scale changes repeatedly.
+func _layout_preview_labels() -> void:
+	if preview.is_empty() or preview.labels.is_empty():
+		return
+	var view := get_viewport().get_visible_rect().size
+	var px := view.y / cam.size
+	var board := Rect2(Vector2.ZERO, Vector2(view.x - SIDEBAR_W, view.y)).grow(-0.12 * px)
+	if px <= 0.0 or board.size.x <= 0.0 or board.size.y <= 0.0:
+		return
+	var occupied: Array[Rect2] = []
+	for control in [hud_top, btn_pause]:
+		if is_instance_valid(control) and control.visible:
+			occupied.append(control.get_global_rect().grow(0.13 * px))
+	for portal in portal_nodes.values():
+		var center := cam.unproject_position(portal.position + Vector3.UP * 1.55)
+		var half := Vector2(1.78, 1.07) * px
+		occupied.append(Rect2(center - half, half * 2.0))
+	for rift in rift_nodes.values():
+		var center := cam.unproject_position(rift.position + Vector3.UP * 1.05)
+		var half := Vector2(1.07, 0.65) * px
+		occupied.append(Rect2(center - half, half * 2.0))
+	for i in preview.labels.size():
+		var label: Label3D = preview.labels[i]
+		var marker: Dictionary = preview_spots[i]
+		var anchor := _v3(marker.anchor, 1.55 if marker.beside else 1.9)
+		var origin := cam.unproject_position(anchor)
+		var width := label.font.get_string_size(label.text, HORIZONTAL_ALIGNMENT_LEFT, -1, label.font_size).x
+		var size := Vector2(width + label.outline_size + 8.0, label.font_size + 10.0) * label.pixel_size * px
+		var start := origin.clamp(board.position + size * 0.5, board.end - size * 0.5)
+		var columns: Array[float] = [start.x]
+		if marker.beside:
+			var reach := size.x * 0.5 + 2.38 * px
+			var side := reach if anchor.x > 0.0 else -reach
+			columns = [origin.x + side, origin.x - side]
+		var center := start
+		# Try the nearest rows first, going toward the middle at the top edge.
+		var step := size.y * 1.08 * (1.0 if start.y < board.size.y * 0.16 else -1.0)
+		var found := false
+		for row in [0, 1, -1, 2, -2, 3, -3, 4, -4, 5, -5, 6, -6]:
+			for x in columns:
+				var spot := Vector2(x, start.y + step * row)
+				var rect := Rect2(spot - size * 0.5, size)
+				if board.encloses(rect) and not occupied.any(func(other: Rect2) -> bool: return rect.intersects(other)):
+					center = spot
+					found = true
+					break
+			if found:
+				break
+		occupied.append(Rect2(center - size * 0.5, size))
+		var offset := (center - origin) / px
+		label.position = anchor + Vector3(offset.x, 0.0, offset.y / sin(deg_to_rad(PITCH)))
+
+
+func _preview_label(p: Vector2, text: String, col: Color, beside := false) -> Label3D:
+	for spot in preview_spots:
+		if spot.text == text and (spot.anchor as Vector2).distance_to(p) < 4.0:
 			return null
-	for _k in 6:                                   # overlapping another label: move up the screen until clear
-		var hit := false
-		for o in preview_spots:
-			var q: Vector2 = o[0]
-			if absf(q.x - p.x) < hw + float(o[2]) and absf(q.y - p.y) < 0.95:
-				hit = true
-		if not hit:
-			break
-		p.y -= 1.0
-	preview_spots.append([p, text, hw])
+	preview_spots.append({"anchor": p, "text": text, "beside": beside})
 	var l := Label3D.new()
 	l.text = text
 	l.font = FONT
@@ -1269,6 +1305,7 @@ func _end_preview() -> void:
 		if is_instance_valid(l):
 			(l as Node).queue_free()
 	preview = {}
+	preview_spots.clear()
 
 
 func _tick_preview(dt: float) -> void:
@@ -2404,24 +2441,26 @@ func _pick_weighted(list: Array, r: RandomNumberGenerator) -> String:
 	return str(list[0][0])
 
 
-## v0.9.71: landmarks standing inside the playfield (Suburbia's houses, the Airbase's parked jets, Downtown's fountain):
-## [node, where, radius]. Building a tower or placing the hero on one clears it away in a puff of dust.
-var _yard_marks: Array = []
-func _clear_yard(p: Vector2) -> void:
-	var keep := []
-	for ym in _yard_marks:
-		if not is_instance_valid(ym[0]):
+## Houses, parked aircraft and other removable landmarks. A tall object in
+## front of a tower can cover it even when their bases are clear of each other.
+var _yard_marks := {}
+var _yard_terrain: TerrainArt
+
+
+func _clear_yard(p: Vector2, radius: float) -> void:
+	for n in _yard_marks.keys():
+		if not is_instance_valid(n):
+			_yard_marks.erase(n)
 			continue
-		if (ym[1] as Vector2).distance_to(p) < float(ym[2]) + 0.55:
-			_dust_fx(_v3(ym[1], 0.3), 6, 0.9)
-			(ym[0] as Node).queue_free()
-		else:
-			keep.append(ym)
-	_yard_marks = keep
+		var mark: Dictionary = _yard_marks[n]
+		if TerrainArt.covers_unit(mark, p, radius):
+			_dust_fx(_v3(mark.center, 0.3), 6, 0.9)
+			n.queue_free()
+			_yard_marks.erase(n)
 
 
 func _build_decor_v2() -> void:
-	_yard_marks = []
+	_yard_marks.clear()
 	var dt := _decor_theme()
 	var r := RandomNumberGenerator.new()
 	r.seed = 11
@@ -2443,7 +2482,7 @@ func _build_decor_v2() -> void:
 			var n := _decor_single(mk[0], _v3(p), yaw, mk[2])
 			taken.append([p, float(mk[3])])
 			if bool(opt.get("force", false)) and p.x > b[0] and p.x < b[2] and p.y > b[1] and p.y < b[3]:
-				_yard_marks.append([n, p, float(mk[3])])      # (its whole reach: a parked jet's wings too)
+				_yard_marks[n] = TerrainArt.landmark(n, p, float(mk[3]), PITCH)
 			if mk[0] in ["Boat", "Ship"]:         # (rocking gently on the current)
 				effects.append({"node": n, "t": r.randf() * 6.0, "life": INF, "kind": "bob", "y0": n.position.y})
 			elif mk[0] == "Smelter":              # (its furnace burns)
@@ -2517,14 +2556,23 @@ func _build_decor_v2() -> void:
 			continue
 		var cs: float = float(dt.get("cover_s", 0.6 if dt.kit != "stone_decor" else 1.0))
 		put.call(_pick_weighted(dt.cover, r), p3, r.randf_range(0.8, 1.3) * cs, r.randf() * TAU)
-	if stone_age and map.theme != "volcano" and Progress.gfx_level() == 0:
-		# Continue existing instanced scenery beyond the buildable strip on taller displays.
-		for edge in [-1, 1]:
-			for i in 16:
-				var x := -17.0 + i * 2.3 + r.randf_range(-1.0, 1.0)
-				var z: float = edge * r.randf_range(13.6, 15.8)
-				var prop := "Pine_A" if i % 3 == 0 else "Pine_B"
-				put.call(prop, Vector2(x, z), r.randf_range(0.78, 1.45), r.randf() * TAU)
+	# Reuse the map's batches for groups beyond the old painted border. Separate
+	# seed so changes to them never rearrange landmarks or touch the simulation.
+	var edge_rng := RandomNumberGenerator.new()
+	edge_rng.seed = map_id.hash()
+	var stands := 8 if Progress.gfx_level() == 0 else 6
+	for sign_z in [-1.0, 1.0]:
+		for i in stands:
+			var dx := 36.0 / stands
+			var x := -17.5 + dx * (i + edge_rng.randf_range(0.12, 0.88))
+			var z: float = sign_z * edge_rng.randf_range(13.4, 16.8)
+			for k in (3 if Progress.gfx_level() == 0 else 2):
+				var q := Vector2(x + k * 0.96, z + edge_rng.randf_range(-0.6, 0.6))
+				if _river_gap(Vector2(q.x, sign_z * 11.3)) < 1.2:
+					continue
+				var prop := _pick_weighted(dt.scatter, edge_rng)
+				var size := edge_rng.randf_range(0.82, 1.35) * (1.0 if k == 0 else 0.71)
+				put.call(prop, q, size, edge_rng.randf() * TAU)
 	for nm in batches:
 		_decor_batch(nm, batches[nm], not (nm in ["Tuft", "Flowers"]))
 	if str(map.get("theme", "")) == "coast":
@@ -3217,7 +3265,7 @@ func _rig_model(root: Node3D, model: Node3D) -> void:
 ## is in range, the combat loop while fighting, the attack on every shot. Slingers call them Whirl / Throw, the other
 ## towers Combat / Attack. The clip speed follows the game speed, and the attack speeds up to fit the fire rate.
 ## HQ heroes add one-shot showpieces: Ability (their special) and Cheer (rank up).
-const HQ_LOOPS := ["Idle", "Whirl", "Combat"]
+const HQ_LOOPS := ["Idle", "Whirl", "Combat", "Portrait"]
 const HQ_ONESHOTS := ["Throw", "Attack", "Ability", "Cheer"]
 func _hq_anim_setup(root: Node3D, ap: AnimationPlayer) -> void:
 	for nm in HQ_LOOPS:
@@ -3298,6 +3346,8 @@ func _hq_outline(model: Node3D) -> void:
 			continue
 		for si in m.mesh.get_surface_count():
 			var mat := m.get_active_material(si)
+			if mat is ShaderMaterial and mat.shader == unit_art.STUDIO:
+				continue
 			if mat == null or mat.next_pass != null:
 				continue
 			if _hq_outline_mat == null:
@@ -3487,7 +3537,10 @@ func _spawn_hero_node() -> void:
 	n.position = _v3(h.pos)
 	add_child(n)
 	_add_unit_deco(n)
-	_unit_rim(n, 1.13, true)
+	const HERO_RIM := 1.13
+	_unit_rim(n, HERO_RIM, true)
+	if not _yard_marks.is_empty():
+		_clear_yard(h.pos, maxf(HERO_RIM, sim.hero_footprint()))
 	tower_nodes[h.id] = n
 	_ring_fx(_v3(h.pos, 0.2), 1.6, C_GOLD, 0.6)
 	_dust_fx(_v3(h.pos, 0.2), 10, 1.0)
@@ -3515,6 +3568,8 @@ func _refresh_tower_node(t: Dictionary) -> void:
 		_ballista_ammo(n, str(t.stats.get("dtype", "")) == "fire")
 	var r: float = float(defs.towers[t.type].get("model_scale", 0.56)) * 1.62
 	_unit_rim(deco, r)
+	if not _yard_marks.is_empty():
+		_clear_yard(t.pos, maxf(r * s, sim.footprint_of(t.type)))
 
 	for i in t.level:
 		var a: float = PI * 0.5 + (i - (t.level - 1) * 0.5) * 0.3
@@ -3541,6 +3596,8 @@ func _make_robot(type: String) -> Node3D:
 	if ap != null and (ap.has_animation("Walk") or ap.has_animation("Fly")):
 		var loop := "Walk" if ap.has_animation("Walk") else "Fly"
 		ap.get_animation(loop).loop_mode = Animation.LOOP_LINEAR
+		if ap.has_animation("WalkRage"):
+			ap.get_animation("WalkRage").loop_mode = Animation.LOOP_LINEAR
 		ap.play(loop)
 		ap.seek(randf() * ap.current_animation_length, true)
 		root.set_meta("anim", ap)
@@ -5325,6 +5382,7 @@ func _fire_sfx(u: Dictionary) -> void:
 
 
 func _handle_events() -> void:
+	var yard_count := _yard_marks.size()
 	# robots that a tar glob, earth spike or club shock will reach a moment from now (their death waits for it)
 	_atk_pending.clear()
 	for ev0 in sim.events:
@@ -5352,12 +5410,8 @@ func _handle_events() -> void:
 		match ev.e:
 			"place":
 				_spawn_tower_node(sim.get_tower(ev.id))
-				if not _yard_marks.is_empty() and sim.get_tower(ev.id) != null:
-					_clear_yard(sim.get_tower(ev.id).pos)
 			"hero_place":
 				_spawn_hero_node()
-				if not _yard_marks.is_empty() and sim.hero != null:
-					_clear_yard(sim.hero.pos)
 			"hero_level":
 				if sim.hero != null:
 					var hn = tower_nodes.get(sim.hero.id)
@@ -5708,6 +5762,10 @@ func _handle_events() -> void:
 				if not attract:
 					_show_overlay(false)
 	sim.events.clear()
+	if _yard_marks.size() != yard_count and _yard_terrain != null:
+		_yard_terrain.paint_landmarks(_yard_marks)
+		if _yard_marks.is_empty():
+			_yard_terrain = null
 
 
 # ---------------------------------------------------------------- Bronze Age attacks (v0.9.21)
@@ -5956,8 +6014,10 @@ func _musket_proj(root: Node3D, p: Dictionary, u) -> void:
 
 ## v0.9.78: the Digital Age's lasers: a violet bolt leaves the emitter lens in a violet flash (no smoke) and streaks to
 ## the robot; Nova's double tap adds a second, cosmetic bolt on her clip's frame 3.
-const LASER_TIPS := {"nova": Vector3(-0.138, 1.416, 1.102), "laser_turret": Vector3(-0.114, 1.149, 1.337), "vega": Vector3(-0.211, 1.426, 1.373)}   # (v0.9.93: the Tripo Vega's plasma pistol, amber)
-const LASER_SECOND := {"nova": 2}                   # (frames after the first: her second shot)
+# Lens centers in Yaw space at the first flash. Nova moves between the two keys.
+const LASER_TIPS := {"nova": Vector3(-0.161, 1.426, 1.088), "laser_turret": Vector3(0.0, 1.103, 1.369), "vega": Vector3(-0.191, 1.496, 1.349)}
+const NOVA_SECOND_TIP := Vector3(-0.166, 1.440, 1.069)
+const NOVA_SECOND_DELAY := 2.0 / CLIP_FPS
 func _laser_proj(root: Node3D, p: Dictionary, u) -> void:
 	var amber := str(u.type) == "vega"
 	var lm := _mat("plasma_bolt_amber", Color(1.0, 0.8, 0.45), {"emit": Color(1.0, 0.6, 0.15), "emit_e": 4.0, "unshaded": true}) if amber \
@@ -5989,13 +6049,12 @@ func _laser_proj(root: Node3D, p: Dictionary, u) -> void:
 			effects.append({"node": mf, "t": 0.0, "life": 0.12, "kind": "flash", "s": 0.6})
 	else:
 		_laser_flash(launch)
-	if LASER_SECOND.has(str(u.type)):
+	if str(u.type) == "nova":
 		var uid := int(u.id)
-		var ty := str(u.type)
-		_fx_after(float(LASER_SECOND[ty]) / CLIP_FPS / maxf(float(speed), 0.01), func() -> void:
+		_fx_after(NOVA_SECOND_DELAY / maxf(float(speed), 0.01), func() -> void:
 			if not tower_nodes.has(uid) or not is_instance_valid(tower_nodes[uid]) or not (tower_nodes[uid] as Node3D).has_meta("yaw"):
 				return
-			var from: Vector3 = ((tower_nodes[uid] as Node3D).get_meta("yaw") as Node3D).global_transform * (LASER_TIPS[ty] as Vector3)
+			var from: Vector3 = ((tower_nodes[uid] as Node3D).get_meta("yaw") as Node3D).global_transform * NOVA_SECOND_TIP
 			_laser_flash(from)
 			if not _fx_room(1):
 				return
@@ -6017,7 +6076,7 @@ func _laser_proj(root: Node3D, p: Dictionary, u) -> void:
 
 ## v0.9.83: the Arc Cannon (anim_arc_cannon.py) fires on Attack frame 2: a crackling amber arc leaps from the centre
 ## electrode's ball to the robot (the sim's bolt flies on, unseen, carrying the hit and its chain to further robots).
-const ARC_TIP := Vector3(0.001, 1.084, 0.941)
+const ARC_TIP := Vector3(0.000, 1.097, 1.092)
 func _arc_shot(root: Node3D, p: Dictionary, u) -> void:
 	var yaw: Node3D = (tower_nodes[u.id] as Node3D).get_meta("yaw")
 	var tip: Vector3 = yaw.global_transform * ARC_TIP
@@ -8181,9 +8240,9 @@ func _drone_heal(did: int, radius: float) -> void:
 const GUN_LOBS := {"cannon": [Vector3(0.336, 0.897, 0.744), 0.08, 0.5], "marco": [Vector3(-0.230, 1.858, 0.346), 0.42, 0.85],
 	"field_gun": [Vector3(0.280, 0.889, 1.172), 0.08, 0.45],
 	"missile_launcher": [Vector3(0.322, 1.313, 0.630), 0.125, 0.75],
-	"plasma_mortar": [Vector3(0.323, 1.446, 0.655), 0.125, 1.0],
+	"plasma_mortar": [Vector3(0.290, 1.373, 0.629), 0.125, 1.0],
 	"zero": [Vector3(-0.770, 1.433, 0.635), 0.125, 0.8],
-	"nova_artillery": [Vector3(0.391, 1.071, 0.589), 0.125, 0.65]}      # (v0.9.90: the coil howitzer's muzzle, Attack frame 3)      # (v0.9.86: Unit Zero's arm launcher)        # (v0.9.79: a plasma ball from the magnetic tube)   # (v0.9.70: a missile leaves the pod's near upper tube)     # (v0.9.64: the Field Gun fires on frame 2 too)
+	"nova_artillery": [Vector3(0.380, 1.046, 0.755), 0.125, 0.65]}
 func _gun_lob(root: Node3D, p: Dictionary, u) -> void:
 	var g: Array = GUN_LOBS[str(u.type)]
 	if str(u.type) in ["field_gun", "zero"]:
@@ -8916,7 +8975,7 @@ func _theron_sun(uid: int, p: Vector3) -> Vector3:
 # v0.9.68: the EMP Tower (anim_emp.py): its operator slams the trigger on frame 10 (DISCHARGE) and the emitter head at
 # the top of its mast flashes blue-white; rings of blue light roll out over its reach and every robot in it crackles.
 # Dr. Ken Ito's ground pound (anim_ken.py, HIT 9-11) sends the same pulse rolling out from his gauntlet's plate.
-const EMP_POINTS := {"emp_tower": Vector3(0.540, 2.200, -0.300), "ken": Vector3(-0.280, 0.012, 0.385), "cryo_field": Vector3(0.533, 1.900, -0.300), "firewall": Vector3(0.494, 1.930, -0.340)}
+const EMP_POINTS := {"emp_tower": Vector3(0.540, 2.200, -0.300), "ken": Vector3(-0.236, 0.031, 0.425), "cryo_field": Vector3(0.533, 1.900, -0.300), "firewall": Vector3(0.494, 1.930, -0.340)}
 func _emp_pulse(u: Dictionary, targets: Array) -> void:
 	var uid := int(u.id)
 	var ids := targets.duplicate()
@@ -8966,7 +9025,9 @@ func _emp_pulse(u: Dictionary, targets: Array) -> void:
 # it overarm at frame 43 (RELEASE); it flies a short arc to land in front of him and bursts in rings of blue light, arcs
 # leaping to every robot it stuns. The damage waits for the burst.
 const KEN_RELEASE := 43
-const KEN_GRENADE := Vector3(-0.148, 1.610, 0.478)
+# Center and long axis of the hand-held mesh in Yaw space at frame 43.
+const KEN_GRENADE := Vector3(-0.340, 1.609, 0.527)
+const KEN_AXIS := Vector3(0.860, 0.501, 0.096)
 const KEN_LAND := Vector3(-0.1, 0.1, 1.8)
 func _ken_grenade(ev: Dictionary, hp: Vector3) -> void:
 	var hid := int(sim.hero.id)
@@ -8979,18 +9040,22 @@ func _ken_grenade(ev: Dictionary, hp: Vector3) -> void:
 	_fx_after(0.0, func() -> void: _on_clip(hid, "Ability", at_r, at_r, func() -> void:
 		var from := hp + Vector3(0, 1.2, 0)
 		var land := hp + Vector3(0, -0.2, 1.5)
+		var release_axis := Vector3.UP
 		if tower_nodes.has(hid) and is_instance_valid(tower_nodes[hid]) and (tower_nodes[hid] as Node3D).has_meta("yaw"):
 			var yt := ((tower_nodes[hid] as Node3D).get_meta("yaw") as Node3D).global_transform
 			from = yt * KEN_GRENADE
+			release_axis = (yt.basis * KEN_AXIS).normalized()
 			land = yt * KEN_LAND
 		land.y = 0.1
 		var gr := _mi(_cyl(0.07, 0.07, 0.2, 8), _mat("emp_grenade", Color(0.35, 0.8, 1.0), {"emit": Color(0.3, 0.75, 1.0), "emit_e": 2.5}), self, from)
 		gr.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		var release_basis := Basis(Quaternion(Vector3.UP, release_axis))
+		gr.basis = release_basis
 		var tw := create_tween()
 		tw.tween_method(func(k: float) -> void:
 			if is_instance_valid(gr):
 				gr.position = from.lerp(land, k) + Vector3(0, 0.9 * 4.0 * k * (1.0 - k), 0)
-				gr.rotation = Vector3(k * 9.0, 0, k * 4.0), 0.0, 1.0, fly / maxf(float(speed), 0.01))
+				gr.basis = Basis.from_euler(Vector3(k * 9.0, 0, k * 4.0)) * release_basis, 0.0, 1.0, fly / maxf(float(speed), 0.01))
 		tw.tween_callback(func() -> void:
 			if is_instance_valid(gr):
 				gr.queue_free()
@@ -9013,8 +9078,8 @@ func _ken_grenade(ev: Dictionary, hp: Vector3) -> void:
 # The damage waits for the rockets.
 const MAYA_LAND := 33
 const MAYA_SIGNAL := 45
-const MAYA_SMOKE := Vector3(0.120, -0.170, 2.400)
-const MAYA_FIST := Vector3(0.501, 1.863, 0.414)
+const MAYA_SMOKE := Vector3(0.120, -0.170, 2.430)
+const MAYA_FIST := Vector3(0.502, 1.835, 0.422)
 const MAYA_JET_T := 1.3             # the jets' pass, end to end (s)
 const MAYA_JET_RUN := 26.0          # ... and its length either side of the target area
 const MAYA_ROCKET_T := 0.32         # a rocket's flight
@@ -9220,7 +9285,7 @@ func _glitch_static(at: Vector3, amber := false) -> void:
 # later the satellite's beam comes down on each target in turn: a column of violet-white light, a ring of fire and
 # scorched ground. The damage waits for the beams.
 const NOVA_SIGNAL := 38
-const NOVA_FIST := Vector3(0.291, 2.053, 0.050)
+const NOVA_FIST := Vector3(0.499, 2.018, 0.022)
 const NOVA_DELAY := 0.45                            # (from her signal to the first beam)
 func _nova_orbital(ev: Dictionary, hp: Vector3) -> void:
 	var hid := int(sim.hero.id)
@@ -9306,7 +9371,7 @@ func _zero_overload(ev: Dictionary, hp: Vector3) -> void:
 # overhead and thumbs it (the amber button swells), then slams it down before him in a crouch at frame 34 (SIGNAL): an
 # amber flash at the device, amber rings rolling out over the radius and glitch static over every robot shut down.
 const VEGA_SIGNAL := 34
-const VEGA_SWITCH := Vector3(0.156, 0.863, 0.467)
+const VEGA_SWITCH := Vector3(0.187, 0.839, 0.459)
 func _vega_killswitch(ev: Dictionary, hp: Vector3) -> void:
 	var hid := int(sim.hero.id)
 	var tn: Node3D = tower_nodes[hid]
@@ -10318,15 +10383,18 @@ func _robot_anim_tick(n: Node3D, e: Dictionary, stunned: bool) -> void:
 		ap.speed_scale = float(speed)
 		return
 	if ws > 0.0 and loop in ["Walk", "WalkRage"]:
-		var v: float = (e.pos as Vector2).distance_to(e.prev_pos) / Sim.TICK * float(speed)
-		var g := lerpf(float(n.get_meta("gait", v)), v, 0.15)
-		n.set_meta("gait", g)
-		ap.speed_scale = clampf(g / ws, 0.15, 4.0)
+		# Match the distance covered by the last sim tick. Limit knockback spikes
+		# before fast-forward so normal strides still cover the road at 2x and 3x.
+		var travel := (e.pos as Vector2).distance_to(e.prev_pos)
+		ap.speed_scale = minf(travel / (Sim.TICK * ws), 4.0) * float(speed)
 	else:
 		ap.speed_scale = float(speed)
 
 
 func _sync_visuals(alpha: float) -> void:
+	var frames := get_process_delta_time() * 60.0
+	var turn_weight := 1.0 - pow(0.75, frames)
+	var aim_weight := 1.0 - pow(0.80, frames)
 	var gl_now := Progress.gfx_level()
 	for did in _doomed:                          # a doomed robot (frozen, waiting for its hit) still flashes and is thrown up
 		if not enemy_nodes.has(did):
@@ -10369,7 +10437,7 @@ func _sync_visuals(alpha: float) -> void:
 			else:
 				n.position.y += float(n.get_meta("hop_h", 0.3)) * sin(PI * hk)
 		var dir := sim.dir_at(e.dist, e.pi)
-		n.rotation.y = lerp_angle(n.rotation.y, _yaw(dir), 0.25)
+		n.rotation.y = lerp_angle(n.rotation.y, _yaw(dir), turn_weight)
 		var stunned: bool = sim.tick < e.stun_until
 		if n.has_meta("anim"):
 			_robot_anim_tick(n, e, stunned)
@@ -10393,7 +10461,10 @@ func _sync_visuals(alpha: float) -> void:
 			body.rotation.z = sin(time_s * 40.0) * 0.12 if stunned else 0.0
 		var punch: float = n.get_meta("punch")
 		if punch > 0.0:
-			n.set_meta("punch", maxf(0.0, punch - 0.18))
+			var remaining := maxf(0.0, punch - 0.18 * frames)
+			n.set_meta("punch", remaining)
+			if remaining == 0.0:
+				punch = 0.0
 			var model: Node3D = n.get_node("Model")
 			var sc: float = float(defs.enemies[e.type].get("model_scale", 0.9)) * (1.0 + punch * 0.12)
 			model.scale = Vector3(sc, sc * (1.0 - punch * 0.08), sc)
@@ -10490,7 +10561,7 @@ func _sync_visuals(alpha: float) -> void:
 			var fdir: Vector2 = t.facing
 			if tn.has_meta("face_to") and time_s - float(tn.get_meta("face_t", -99.0)) < 2.5:
 				fdir = tn.get_meta("face_to")           # a pulse unit faces what it's flinging at, then the camera again
-			yaw_node.rotation.y = lerp_angle(yaw_node.rotation.y, _yaw(fdir), 0.2)
+			yaw_node.rotation.y = lerp_angle(yaw_node.rotation.y, _yaw(fdir), aim_weight)
 			if tn.has_meta("clip_face"):
 				_clip_face(tn, yaw_node)
 		_spin_flicker(tn, pdt, 0.0 if sim.tick < int(t.get("stun_until", 0)) else 9.0)
@@ -12452,7 +12523,7 @@ func _model_viewer_later(svc: SubViewportContainer, path: String) -> void:
 
 
 ## A seated operator's head can be well away from the platform centre. Track it as the model turns.
-func _viewer_zoom(svc: SubViewportContainer, holder: Node3D, cam: Camera3D, height: float) -> void:
+func _viewer_zoom(svc: SubViewportContainer, holder: Node3D, cam: Camera3D, id: String) -> void:
 	var skeletons := holder.find_children("*", "Skeleton3D", true, false)
 	if skeletons.is_empty():
 		return
@@ -12460,7 +12531,17 @@ func _viewer_zoom(svc: SubViewportContainer, holder: Node3D, cam: Camera3D, heig
 	var head := rig.find_bone("head")
 	if head < 0:
 		return
+	unit_art.ground_feet(holder, rig, id)
 	var wide := cam.transform
+	var animation: AnimationPlayer = holder.get_meta("anim") if holder.has_meta("anim") else null
+	var posed := animation != null and animation.has_animation("Portrait")
+	# Scenery and free-standing lights can pass in front of a face as the base
+	# turns. Only hide previously visible, unskinned pieces in this viewport.
+	var scenery: Array[MeshInstance3D] = []
+	for mesh in holder.find_children("*", "MeshInstance3D", true, false):
+		var part := mesh as MeshInstance3D
+		if part.skin == null and part.visible and not str(part.name).begins_with("Eyes_"):
+			scenery.append(part)
 	var button := Button.new()
 	button.text = "Close-up"
 	button.toggle_mode = true
@@ -12473,19 +12554,37 @@ func _viewer_zoom(svc: SubViewportContainer, holder: Node3D, cam: Camera3D, heig
 	button.offset_top = -54
 	button.offset_bottom = -6
 	svc.add_child(button)
+	var profile: Vector3 = unit_art.PORTRAITS.get(id, Vector3(-18, 1.3, 0))
+	var pivot := holder.get_parent() as Node3D
+	var portrait_angle := deg_to_rad(profile.x)
+	var elevation := float(unit_art.ELEVATION.get(id, 0.048))
 	var follow := func():
+		# Track the actual head pivot. A large prop or base must never dictate face size.
+		var t := float(holder.get_meta("turn_time", 0.0))
+		pivot.rotation.y = portrait_angle + (0.105 if posed else 0.17) * sin(t * 0.65)
 		var focus := rig.to_global(rig.get_bone_global_pose(head).origin)
-		focus.y -= 0.035 * height
-		cam.position = focus + Vector3(0, 0.12, 2.55) * height
+		focus.x += float(unit_art.OFFSET_X.get(id, 0.0))
+		focus.y += profile.z
+		var depth := profile.y / (2.0 * tan(deg_to_rad(cam.fov) * 0.5))
+		cam.position = focus + Vector3(0, elevation * depth, depth)
 		cam.look_at(focus)
 	button.toggled.connect(func(close: bool):
 		button.text = "Full view" if close else "Close-up"
+		for part in scenery:
+			part.visible = not close
 		if close:
 			holder.set_meta("follow_head", follow)
+			if posed or (animation != null and animation.has_animation("Idle")):
+				animation.play("Portrait" if posed else "Idle")
+				animation.seek(0.0, true)
+			cam.fov = 17.0
 			follow.call()
-			cam.fov = 15.0
 		else:
 			holder.remove_meta("follow_head")
+			if posed:
+				animation.play("Idle")
+				animation.seek(0.0, true)
+			pivot.rotation.y = float(holder.get_meta("viewer_angle", 0.0)) + 0.58 * sin(float(holder.get_meta("turn_time", 0.0)) * 0.69 - 0.54)
 			cam.transform = wide
 			cam.fov = 30.0)
 
@@ -12501,7 +12600,7 @@ func _fill_model_viewer(svc: SubViewportContainer, path: String) -> void:
 	# the model is set up as in game: HQ clips and outline, spinning / flickering / bubbling parts, turning and swinging
 	var holder := Node3D.new()
 	pivot.add_child(holder)
-	var model: Node3D = _inst(path)
+	var model: Node3D = _inst(path, true)
 	holder.add_child(model)
 	_rig_model(holder, model)
 	var box := AABB()
@@ -12530,13 +12629,14 @@ func _fill_model_viewer(svc: SubViewportContainer, path: String) -> void:
 	match id:
 		"club_warrior", "halberdier", "field_gun", "cannon", "maya": distance = 3.38
 		"alchemist", "torsion_catapult", "onager", "trebuchet", "missile_launcher", "plasma_mortar", "arc_cannon", "nova_artillery": distance = 3.02
-		"theron": distance = 2.84
+		"ballista", "war_drummer", "theron", "jim": distance = 2.84
+		"crossbowman": distance = 3.1
 		"brenna", "aldric", "wren", "zero": distance = 3.10
 	var center := h * (0.42 if box.size.x > box.size.y else 0.49)
 	if id in ["brenna", "aldric", "wren", "zero"]:
 		center = h * 0.60
 	cam.transform = Transform3D(Basis(), Vector3(0, center + h * 0.21, h * distance)).looking_at(Vector3(0, center, 0))
-	_viewer_zoom(svc, holder, cam, h)
+	_viewer_zoom(svc, holder, cam, id)
 	var sun := DirectionalLight3D.new()
 	sun.rotation_degrees = Vector3(-32, -33, 0)
 	sun.light_color = Color("#ffebcd")
@@ -12554,12 +12654,13 @@ func _fill_model_viewer(svc: SubViewportContainer, path: String) -> void:
 	env.environment.ambient_light_energy = 0.58
 	env.environment.background_mode = Environment.BG_CLEAR_COLOR
 	vp.add_child(env)
-	# turns to and fro, mostly facing you, instead of spinning its back to the camera half the time
 	holder.set_meta("viewer_seed", randf() * 10.0)
+	holder.set_meta("turn_time", 0.0)
+	# Face the operator side of the platform as the viewer opens.
+	var front := deg_to_rad(-29.0) if id == "cannon" else 0.0
+	holder.set_meta("viewer_angle", front)
+	pivot.rotation.y = front - 0.3
 	_viewers.append(holder)
-	var tw := pivot.create_tween().set_loops()
-	tw.tween_property(pivot, "rotation:y", 0.65, 4.5).from(-0.65).set_trans(Tween.TRANS_SINE).set_ease(Tween.EASE_IN_OUT)
-	tw.tween_property(pivot, "rotation:y", -0.65, 4.5).set_trans(Tween.TRANS_SINE).set_ease(Tween.EASE_IN_OUT)
 
 
 ## Card model viewers come alive: HQ models play their Idle (and now and then their combat loop), the others breathe,
@@ -12574,8 +12675,12 @@ func _tick_viewers(delta: float) -> void:
 			continue
 		keep.append(h)
 		var n: Node3D = h
+		var turn := float(n.get_meta("turn_time", 0.0)) + delta
+		n.set_meta("turn_time", turn)
 		if n.has_meta("follow_head"):
 			n.get_meta("follow_head").call()
+		else:
+			(n.get_parent() as Node3D).rotation.y = float(n.get_meta("viewer_angle", 0.0)) + 0.58 * sin(turn * 0.69 - 0.54)
 		_spin_flicker(n, delta, 9.0)
 		var t: float = time_s + float(n.get_meta("viewer_seed", 0.0))
 		if n.has_meta("anim"):
@@ -12583,6 +12688,8 @@ func _tick_viewers(delta: float) -> void:
 			ap.speed_scale = 1.0
 			# every ~9 s show the combat loop for a few seconds
 			var want: String = n.get_meta("clip_combat") if not n.has_meta("follow_head") and fmod(t, 9.0) > 6.0 else "Idle"
+			if n.has_meta("follow_head") and ap.has_animation("Portrait"):
+				want = "Portrait"
 			if ap.current_animation != want and not (ap.current_animation in HQ_ONESHOTS and ap.is_playing()):
 				ap.play(want, 0.4)
 			continue
@@ -13691,11 +13798,10 @@ func _map_card(row: HBoxContainer, m: Dictionary) -> void:
 	var thumb_holder := Control.new()
 	thumb_holder.custom_minimum_size = Vector2(362, 180)
 	v.add_child(thumb_holder)
-	var at := _map_card_tex(mid)
 	var thumb := TextureRect.new()
-	thumb.texture = at
+	thumb.texture = _menu_ground(mid)
 	thumb.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
-	thumb.stretch_mode = TextureRect.STRETCH_SCALE
+	thumb.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_COVERED
 	thumb.set_anchors_preset(Control.PRESET_FULL_RECT)
 	thumb.modulate = Color.WHITE if unlocked else Color(0.35, 0.35, 0.35)
 	thumb_holder.add_child(thumb)
@@ -14781,11 +14887,10 @@ func _era_reveal(era: String) -> void:
 		fs.set_content_margin_all(3)
 		fr.add_theme_stylebox_override("panel", fs)
 		it.add_child(fr)
-		var at := _map_card_tex(str(mid))
 		var th := TextureRect.new()
-		th.texture = at
+		th.texture = _menu_ground(str(mid))
 		th.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
-		th.stretch_mode = TextureRect.STRETCH_SCALE
+		th.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_COVERED
 		th.custom_minimum_size = Vector2(208, 117)
 		fr.add_child(th)
 		var me := _map_entry(str(mid))

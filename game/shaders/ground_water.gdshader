@@ -4,28 +4,11 @@ shader_type spatial;
 // ponds ripple slowly, the sun glints off the crests and foam trails along the banks. `water_mask` comes from
 // tools/water_mask.py (ground_<map>_water.png).
 render_mode diffuse_burley, specular_schlick_ggx;
-uniform sampler2D ground : source_color, filter_linear_mipmap_anisotropic, repeat_disable;
+#include "ground_paint.gdshaderinc"
 uniform sampler2D water_mask : filter_linear, repeat_disable;
-uniform vec3 tint : source_color = vec3(0.9, 0.9, 0.88);     // the plain ground's albedo colour (sRGB, as there)
 uniform float flow_speed = 0.6;       // world units per second the wavelets drift downstream
 uniform vec3 glint_col : source_color = vec3(0.92, 0.97, 1.0);
 uniform vec3 foam_col : source_color = vec3(0.86, 0.93, 0.94);
-varying vec3 wp;
-
-void vertex() {
-	wp = (MODEL_MATRIX * vec4(VERTEX, 1.0)).xyz;
-}
-
-float h21(vec2 p) {
-	return fract(sin(dot(p, vec2(41.3, 289.1))) * 15731.743);
-}
-
-float vnoise(vec2 p) {
-	vec2 i = floor(p);
-	vec2 f = fract(p);
-	f = f * f * (3.0 - 2.0 * f);
-	return mix(mix(h21(i), h21(i + vec2(1.0, 0.0)), f.x), mix(h21(i + vec2(0.0, 1.0)), h21(i + vec2(1.0, 1.0)), f.x), f.y);
-}
 
 // wavelets: stretched across the flow a little, so they read as ripples on moving water
 float wavelets(vec2 p) {
@@ -33,8 +16,9 @@ float wavelets(vec2 p) {
 }
 
 void fragment() {
-	vec3 g = texture(ground, UV).rgb * tint;
-	vec4 m = texture(water_mask, UV);
+	vec2 uv = paint_uv();
+	vec3 g = terrain_color(uv);
+	vec4 m = texture(water_mask, uv);
 	ALBEDO = g;
 	ROUGHNESS = 1.0;
 	float w = m.r;

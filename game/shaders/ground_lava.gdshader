@@ -3,32 +3,16 @@ shader_type spatial;
 // molten pools painted into it are alive: waves of heat roll slowly through them, they brighten and dim, and they
 // shimmer. `lava_mask` marks the painted lava (tools/lava_mask.py writes ground_<map>_lava.png).
 render_mode diffuse_burley, specular_schlick_ggx;
-uniform sampler2D ground : source_color, filter_linear_mipmap_anisotropic, repeat_disable;
+#include "ground_paint.gdshaderinc"
 uniform sampler2D lava_mask : filter_linear, repeat_disable;
-uniform vec3 tint : source_color = vec3(0.9, 0.9, 0.88);     // the plain ground's albedo colour (sRGB, as there)
 uniform vec3 hot : source_color = vec3(1.0, 0.72, 0.22);
 uniform vec3 warm : source_color = vec3(1.0, 0.3, 0.04);
 uniform float glow = 1.7;
-varying vec3 wp;
-
-void vertex() {
-	wp = (MODEL_MATRIX * vec4(VERTEX, 1.0)).xyz;
-}
-
-float h21(vec2 p) {
-	return fract(sin(dot(p, vec2(41.3, 289.1))) * 15731.743);
-}
-
-float vnoise(vec2 p) {
-	vec2 i = floor(p);
-	vec2 f = fract(p);
-	f = f * f * (3.0 - 2.0 * f);
-	return mix(mix(h21(i), h21(i + vec2(1.0, 0.0)), f.x), mix(h21(i + vec2(0.0, 1.0)), h21(i + vec2(1.0, 1.0)), f.x), f.y);
-}
 
 void fragment() {
-	vec3 g = texture(ground, UV).rgb * tint;
-	float m = texture(lava_mask, UV).r;
+	vec2 uv = paint_uv();
+	vec3 g = terrain_color(uv);
+	float m = texture(lava_mask, uv).r;
 	ALBEDO = g;
 	ROUGHNESS = 1.0;
 	if (m > 0.02) {
