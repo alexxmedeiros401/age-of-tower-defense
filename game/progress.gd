@@ -3,8 +3,11 @@
 extends Node
 
 const SAVE_PATH := "user://save.json"
-const DEFAULT_SETTINGS := {"music": 0.7, "sfx": 1.0, "auto_start": true, "shake": true, "popups": true, "glow": true, "ui_scale": 1.15, "gfx": -1, "place_mode": 0}
-const GFX_NAMES := ["FULL", "SAFE", "MINIMAL"]
+const DEFAULT_SETTINGS := {"music": 0.7, "sfx": 1.0, "auto_start": true, "shake": true, "popups": true, "glow": true, "ui_scale": 1.15, "gfx": -1, "place_mode": 0,
+	# Settings > Controls (game/controls.gd): saved key and controller bindings (only what the player changed), the
+	# controller cursor's speed and dead zone, list drag speed, left-handed HUD and the moved HUD pieces (screen fractions)
+	"keys": {}, "pad": {}, "stick_sens": 1.0, "deadzone": 0.15, "drag_sens": 1.0, "left_handed": false, "layout": {}}
+const GFX_NAMES := ["HIGH", "MEDIUM", "LOW"]
 const PLACE_MODES := ["TAP", "DRAG", "CONFIRM"]   # how towers are placed (Settings)
 const UI_SCALES := [1.0, 1.15, 1.3]
 
@@ -14,7 +17,7 @@ var open_legacy := false    # jump straight to the Legacy tree on the next load
 var fx_cache := {}             # game.gd's attack-effect meshes, materials and textures, kept across scene reloads
 var sound_cache := {}          # game.gd's sounds and music, loaded once per run (see game.gd _sound)
 var data := {"unlocked": ["mammoth_valley"], "stars": {}, "hero": "ugo", "tab": "", "legacy_xp": 0, "perks": {},
-	"settings": DEFAULT_SETTINGS.duplicate(), "cleared": [], "timeline": 1}
+	"settings": DEFAULT_SETTINGS.duplicate(true), "cleared": [], "timeline": 1}
 var legacy: Dictionary = {}       # data/legacy.json
 var workshop: Dictionary = {}     # data/workshop.json (Scrap + tower unlocks, per era)
 var _towers: Dictionary = {}      # data/towers.json
@@ -45,10 +48,7 @@ func _ready() -> void:
 	saved.erase("evo_xp")
 	var had_legacy := saved.has("legacy_xp")
 	data.merge(saved, true)
-	var st: Dictionary = data.settings
-	for k in DEFAULT_SETTINGS:
-		if not st.has(k):
-			st[k] = DEFAULT_SETTINGS[k]
+	_fix_settings()
 	if not had_legacy:
 		_migrate_old_save()
 	if not data.has("towers"):
@@ -58,6 +58,15 @@ func _ready() -> void:
 	_limit_perks()
 	_boot_guard()
 	end_update()
+
+
+## Fills settings an older save lacks; a nested setting of the wrong type (hand-edited or damaged) goes back to its default.
+func _fix_settings() -> void:
+	var st: Dictionary = data.settings
+	for k in DEFAULT_SETTINGS:
+		var d = DEFAULT_SETTINGS[k]
+		if not st.has(k) or (d is Dictionary and not st[k] is Dictionary) or (d is bool and not st[k] is bool):
+			st[k] = d.duplicate() if d is Dictionary else d
 
 
 func _limit_perks() -> void:
@@ -242,17 +251,40 @@ func _notification(what: int) -> void:
 		mark_boot_ok()
 
 
-## 0 = full, 1 = safe (no MSAA / glow / shadows), 2 = minimal (also lighter effects, still menu).
-## -1 in the save means "auto": safe on PowerVR GPUs, full elsewhere.
-var _auto_gfx := -1                  # the Auto level, worked out once from the GPU (it's asked for many times a frame)
+## 0 = High, 1 = Medium (no MSAA / glow / shadows), 2 = Low (also lighter effects and a lower 3D resolution).
+## -1 in the save means Auto: the Homebrew Arcade app's graphics tier (or the browser's memory and cores), off the web
+## Medium on PowerVR GPUs and High elsewhere; then one step lower for each slow first 5 seconds of battle this session.
+var _auto_gfx := -1                  # the Auto level, worked out once (it's asked for many times a frame)
+var gfx_session_drop := 0            # Auto stepped down this session for a slow frame rate (never saved, never raised)
+var gfx_session_min := 0             # after the browser lost the graphics context: Low for the rest of the session
+var gfx_auto_settled := false        # Auto ran fast enough once: stop measuring this session
 func gfx_level() -> int:
 	var g := int(data.settings.get("gfx", -1))
-	if g >= 0:
-		return clampi(g, 0, 2)
-	if _auto_gfx < 0:
+	var lv := clampi(g, 0, 2) if g >= 0 else mini(gfx_auto_base() + gfx_session_drop, 2)
+	return maxi(lv, gfx_session_min)
+
+
+func gfx_auto_base() -> int:
+	if _auto_gfx >= 0:
+		return _auto_gfx
+	var arc := get_node_or_null("/root/Arcade")
+	var a := -1
+	if arc != null and arc.is_node_ready():
+		a = int(arc.auto_level())
+	if a < 0:
 		var gpu := (RenderingServer.get_video_adapter_vendor() + " " + RenderingServer.get_video_adapter_name()).to_lower()
-		_auto_gfx = 1 if ("powervr" in gpu or "imagination" in gpu or "img " in gpu) else 0
-	return _auto_gfx
+		a = 1 if ("powervr" in gpu or "imagination" in gpu or "img " in gpu) else 0
+	if arc != null and arc.is_node_ready():
+		_auto_gfx = a                    # (asked before the bridge started: worked out again next time)
+	return a
+
+
+## Auto only: one level lower for the rest of the session. False when already Low or not on Auto.
+func gfx_step_down() -> bool:
+	if int(data.settings.get("gfx", -1)) >= 0 or gfx_level() >= 2:
+		return false
+	gfx_session_drop += 1
+	return true
 
 
 # ---------------------------------------------------------------- robots seen (first-visit intro)

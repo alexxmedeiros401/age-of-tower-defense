@@ -203,6 +203,10 @@ func _ready() -> void:
 		# Workshop tech or hero levels, so everyone plays on equal terms)
 		sim = Net.current.my_board()
 		defs = sim.defs
+	controls = preload("res://game/controls.gd").new()     # Settings > Controls, the controller cursor, HUD layout
+	controls.g = self
+	add_child(controls)
+	_arcade_hooks()
 	menu_only = Packs.home_only()
 	if not menu_only:
 		_build_world()
@@ -592,7 +596,7 @@ func _frame_camera() -> void:
 	var need_h := 18.6 * sin(deg_to_rad(PITCH)) + 2.6
 	cam.size = maxf(need_h, need_w / (aspect * (1.0 - side_frac)))
 	var view_w := cam.size * aspect
-	var target := Vector3(view_w * side_frac * 0.5 + 0.45, 0, 0.6)
+	var target := Vector3(view_w * side_frac * 0.5 * (-1.0 if controls.left_handed() else 1.0) + 0.45, 0, 0.6)
 	if attract:
 		target.x = -view_w * side_frac * 0.5 + 1.1
 	var back := Vector3(0, sin(deg_to_rad(PITCH)), cos(deg_to_rad(PITCH))) * 60.0
@@ -1256,7 +1260,7 @@ func _layout_preview_labels() -> void:
 		return
 	var view := get_viewport().get_visible_rect().size
 	var px := view.y / cam.size
-	var board := Rect2(Vector2.ZERO, Vector2(view.x - SIDEBAR_W, view.y)).grow(-0.12 * px)
+	var board := Rect2(Vector2(SIDEBAR_W if controls.left_handed() else 0.0, 0.0), Vector2(view.x - SIDEBAR_W, view.y)).grow(-0.12 * px)
 	if px <= 0.0 or board.size.x <= 0.0 or board.size.y <= 0.0:
 		return
 	var occupied: Array[Rect2] = []
@@ -5391,6 +5395,7 @@ func _process(delta: float) -> void:
 		_hq_anim_freeze()
 		return
 	_auto_start(delta)
+	_gfx_watch(delta)
 	_attract_tick()
 	if Net.online() and started:
 		_online_step(delta)
@@ -10728,8 +10733,10 @@ func _ground_point(screen: Vector2) -> Vector2:
 
 func _notification(what: int) -> void:
 	if what == NOTIFICATION_WM_GO_BACK_REQUEST or what == NOTIFICATION_APPLICATION_PAUSED or what == NOTIFICATION_APPLICATION_FOCUS_OUT:
-		if started and overlay != null and not overlay.visible and not paused and not demo and not Net.online():
+		if _can_local_pause() and started and overlay != null and not overlay.visible and not paused and not demo:
 			_set_paused(true)
+	elif what == NOTIFICATION_APPLICATION_FOCUS_IN or what == NOTIFICATION_APPLICATION_RESUMED:
+		_app_mute(false)
 
 
 func _battle_input_blocked() -> bool:
@@ -10737,20 +10744,9 @@ func _battle_input_blocked() -> bool:
 
 
 func _unhandled_input(event: InputEvent) -> void:
+	if _app_muted and (event is InputEventKey or event is InputEventMouseButton or event is InputEventScreenTouch or event is InputEventJoypadButton):
+		_app_mute(false)
 	if not started or detail_open > 0 or overlay.visible:
-		return
-	if event is InputEventKey and event.pressed and not event.echo and event.keycode in [KEY_ESCAPE, KEY_P]:
-		if paused:
-			if settings_panel.visible:
-				Progress.save()
-				settings_panel.visible = false
-			else:
-				_set_paused(false)
-		elif event.keycode == KEY_ESCAPE and (placing != "" or selected != -1):
-			_cancel_placing()
-			_deselect()
-		elif not overlay.visible:
-			_set_paused(true)
 		return
 	if paused:
 		return
@@ -10794,17 +10790,126 @@ func _unhandled_input(event: InputEvent) -> void:
 			_sfx("click", -6.0)
 		else:
 			_deselect()
-	elif event is InputEventKey and event.pressed:
-		var types := sim.tower_types()
-		match event.keycode:
-			KEY_SPACE:
-				_on_start_pressed()
-			KEY_Q:
-				_on_hero_button()
-			KEY_1, KEY_2, KEY_3, KEY_4:
-				var i: int = event.keycode - KEY_1
-				if i < types.size():
-					_begin_placing(types[i])
+
+
+## A key or controller action from Settings > Controls (game/controls.gd sends them here). True if it did something.
+func _do_action(id: String, from_pad := false) -> bool:
+	if id == "cancel":
+		return _back(not from_pad)
+	if id == "pause":
+		if not started or overlay.visible or detail_open > 0 or sim.match_over():
+			return false
+		if paused:
+			if _top_modal() != pause_menu:
+				return _back(false)
+			_set_paused(false)
+		else:
+			_set_paused(true)
+		return true
+	if not started or paused or detail_open > 0 or overlay.visible or controls.editor != null or _top_modal() != null:
+		return false
+	var types := sim.tower_types()
+	match id:
+		"start_wave":
+			_on_start_pressed()
+		"hero":
+			_on_hero_button()
+		"tower_1", "tower_2", "tower_3", "tower_4":
+			var i := int(id.right(1)) - 1
+			if i >= types.size():
+				return false
+			_begin_placing(types[i])
+		"tower_prev", "tower_next":
+			_cycle_tower(types, -1 if id == "tower_prev" else 1)
+		"speed":
+			if Net.online():
+				return false      # an online match runs at one shared speed
+			btn_speed.pressed.emit()
+		"auto":
+			if Net.online():
+				return false
+			btn_auto.pressed.emit()
+		"upgrade":
+			_upgrade_selected()
+		"sell":
+			if selected == -1 or not btn_sell.is_visible_in_tree():
+				return false
+			btn_sell.pressed.emit()
+		"target":
+			if selected == -1 or not btn_target.is_visible_in_tree():
+				return false
+			btn_target.pressed.emit()
+		_:
+			return false
+	return true
+
+
+## Esc / controller B: closes the topmost dialog (as its X does), else drops the tower being placed or the selection,
+## else (keyboard only) pauses the battle.
+func _back(may_pause: bool) -> bool:
+	var top := _top_modal()
+	if top != null:
+		var cb: Callable = top.get_meta("on_close", Callable())
+		if cb.is_valid():
+			cb.call()
+			return true
+		return false
+	if started and not paused and (placing != "" or selected != -1):
+		_cancel_placing()
+		_deselect()
+		return true
+	if may_pause and started and not paused and not overlay.visible and not sim.match_over():
+		_set_paused(true)
+		return true
+	return false
+
+
+func _top_modal() -> Control:
+	var top: Control = null
+	for m in modals:
+		if is_instance_valid(m) and (m as Control).is_visible_in_tree() and (top == null or (m as Node).is_greater_than(top)):
+			top = m
+	return top
+
+
+## Controller LB / RB: the next tower card that can be built now.
+func _cycle_tower(types: Array, step: int) -> void:
+	var i := types.find(placing)
+	for n in types.size():
+		i = posmod(i + step, types.size()) if i != -1 else (0 if step > 0 else types.size() - 1)
+		if _tower_open(types[i]) and sim.gold >= sim.tower_cost(types[i]):
+			if placing != types[i]:
+				_begin_placing(types[i])
+			return
+	_toast("Not enough gold", Color(1, 0.45, 0.4))
+	_sfx("error", -4.0, 0.0)
+
+
+func _upgrade_selected() -> void:
+	var t = sim.get_tower(selected) if selected != -1 else null
+	if t == null:
+		return
+	var opts := sim.upgrade_options(t)
+	if Net.online():
+		if int(t.get("seat", 0)) != sim.view_seat:
+			return            # a teammate's tower: only its builder upgrades it
+		if opts.size() == 1:
+			if sim.gold >= int(opts[0].cost):
+				Net.queue(["u", selected, str(opts[0].key)])
+				_sfx("upgrade", -6.0)
+			else:
+				_toast("Not enough gold", Color(1, 0.45, 0.4))
+				_sfx("error", -4.0, 0.0)
+		elif opts.size() == 2:
+			_toast("Pick a path in the sidebar", C_TEXT)
+		return
+	if opts.size() == 1:
+		if not sim.upgrade_tower(selected, str(opts[0].key)):
+			_toast("Not enough gold", Color(1, 0.45, 0.4))
+			_sfx("error", -4.0, 0.0)
+		_handle_events()
+	elif opts.size() == 2:
+		_toast("Pick a path in the sidebar", C_TEXT)
 
 
 ## Workshop tech: every unlocked tower of this era makes all towers hit harder.
@@ -10901,9 +11006,9 @@ func _begin_placing(type: String) -> void:
 			if not _pd_active:
 				_toast("Drag %s onto the map (or tap a spot)" % nm, C_TEXT)
 		2:
-			_toast("Tap a spot for %s, then BUILD" % nm, C_TEXT)
+			_toast("%s a spot for %s, then BUILD" % [controls.tap_word(), nm], C_TEXT)
 		_:
-			_toast("Tap the map to place %s" % nm, C_TEXT)
+			_toast("%s the map to place %s" % [controls.tap_word(), nm], C_TEXT)
 
 
 func _move_ghost(p: Vector2) -> void:
@@ -11398,6 +11503,7 @@ func _build_hud() -> void:
 	shade.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	shade.material = _shader_mat(AgeUI.EDGE_SHADE)
 	root.add_child(shade)
+	root.set_meta("shade", shade)                     # (mirrored with the sidebar: controls.layout_hud)
 
 	# --- top-left stat bar
 	var top := PanelContainer.new()
@@ -11686,6 +11792,8 @@ func _build_hud() -> void:
 	legacy_panel = _modal(root, 0.6)
 	legacy_panel.set_meta("full_h", true)
 	legacy_panel.visible = false
+	root.resized.connect(controls.layout_hud)
+	controls.refresh_hints()
 
 
 # =================================================================== main menu, workshop, heroes
@@ -12523,7 +12631,7 @@ func _fill_hero_picker(box: VBoxContainer) -> void:
 	var now := _label("Playing as: %s, %s" % [hd2.name, hd2.title], 22, C_GOLD, 6)
 	now.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	box.add_child(now)
-	var tip := _label("Tap a hero to see what they do.", 18, Color(0.68, 0.75, 0.85), 5)
+	var tip := _label("%s a hero to see what they do." % controls.tap_word(), 18, Color(0.68, 0.75, 0.85), 5)
 	tip.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	box.add_child(tip)
 
@@ -14158,7 +14266,7 @@ func _start_game() -> void:
 		_robot_roster(map_id, true)
 		return
 	if not demo:
-		_toast("Place your hero for free, then choose a tower", C_TEXT)
+		_toast("Place your hero for free, then choose a tower" + ("" if controls.touch_ui() else "   (%s pauses)" % controls.hint("pause")), C_TEXT)
 		toast_t = 4.5
 	if not demo:
 		_path_preview(true)
@@ -14358,7 +14466,7 @@ func _fit_hero_button(ab_name: String) -> void:
 func _update_hud(delta: float) -> void:
 	hud_top.visible = started
 	hud_side.visible = started
-	btn_pause.visible = started and not paused and not overlay.visible and detail_open == 0
+	btn_pause.visible = started and not paused and not overlay.visible and detail_open == 0 and controls.touch_ui()
 	lbl_gold.text = str(sim.gold)
 	lbl_lives.text = str(sim.lives)
 	lbl_wave.text = ("%d/%d" % [sim.wave, sim.total_waves]) if not (sim.endless or sim.wave > sim.total_waves) else ("%d  ENDLESS" % sim.wave)
@@ -14625,7 +14733,7 @@ func _results_actions_page(box: VBoxContainer, won: bool, newly: String) -> void
 			overlay.visible = false
 			_banner("ENDLESS", Color(0.85, 0.6, 1))
 			_toast("How long can you hold out?", Color(0.85, 0.6, 1)))
-	add.call("MAIN MENU", Color(0.24, 0.3, 0.44), func():
+	add.call("HOME", Color(0.24, 0.3, 0.44), func():
 		Progress.current_map = ""
 		Progress.open_map_select = false
 		Packs.travel())
@@ -15141,7 +15249,7 @@ func _era_reveal(era: String) -> void:
 	flash.set_anchors_preset(Control.PRESET_FULL_RECT)
 	flash.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	root.add_child(flash)
-	var hint := _label("TAP TO SKIP", 22, Color(1, 1, 1, 0.7), 6)
+	var hint := _label("%s TO SKIP" % controls.tap_word().trim_suffix(" on").to_upper(), 22, Color(1, 1, 1, 0.7), 6)
 	hint.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	hint.anchor_left = 0.0
 	hint.anchor_right = 1.0
@@ -15310,7 +15418,7 @@ func _era_title_card(era: String, on_done: Callable) -> void:
 	var bh := 370.0
 	var bw := vp.x - (float(SIDEBAR_W) if started else 0.0)      # over the map, not the sidebar
 	var band := Control.new()
-	band.position = Vector2(0, (vp.y - bh) * 0.5)
+	band.position = Vector2(SIDEBAR_W if started and controls.left_handed() else 0.0, (vp.y - bh) * 0.5)
 	band.size = Vector2(bw, bh)
 	band.pivot_offset = Vector2(bw * 0.5, bh * 0.5)
 	band.mouse_filter = Control.MOUSE_FILTER_IGNORE
@@ -15395,10 +15503,46 @@ func _era_title_card(era: String, on_done: Callable) -> void:
 
 
 # =================================================================== pause, settings, legacy
+## Whether this game may pause itself (focus lost, the app's Homebrew menu). Every automatic pause asks first; an
+## online match, which can't stop for one player, answers false.
+func _can_local_pause() -> bool:
+	return not Net.online()
+
+
+var controls: Node                  # game/controls.gd
+var _app_muted := false
+
+
+## The Homebrew Arcade app: its menu opening (or the page hiding) pauses a running battle and mutes; the player resumes
+## from the pause menu. A lost graphics context comes back on Low.
+func _arcade_hooks() -> void:
+	Arcade.app_pause.connect(_on_app_pause)
+	Arcade.app_resume.connect(_app_mute.bind(false))
+	Arcade.webgl_restored.connect(_on_webgl_restored)
+
+
+func _on_app_pause() -> void:
+	_app_mute(true)
+	if _can_local_pause() and started and overlay != null and not overlay.visible and not paused and not demo:
+		_set_paused(true)
+
+
+func _on_webgl_restored() -> void:
+	Progress.gfx_session_min = 2
+	_apply_settings()
+
+
+func _app_mute(on: bool) -> void:
+	if on == _app_muted:
+		return
+	_app_muted = on
+	AudioServer.set_bus_mute(0, on)
+
+
 func _set_paused(on: bool) -> void:
 	paused = on
 	pause_menu.visible = on
-	btn_pause.visible = not on                      # (v0.9.92: its spot is the dialog's close button while paused)
+	btn_pause.visible = not on and controls.touch_ui()  # (v0.9.92: its spot is the dialog's close button while paused)
 	if on:
 		_cancel_placing()
 		var lbl: Label = pause_menu.get_meta("sub")
@@ -15431,7 +15575,7 @@ func _build_pause_menu(root: Control) -> void:
 			_award(false)
 			Progress.current_map = map_id
 			Packs.travel()],
-		["QUIT TO MAIN MENU", Color(0.55, 0.26, 0.18), func():
+		["QUIT TO HOME", Color(0.55, 0.26, 0.18), func():
 			_award(false)
 			Progress.current_map = ""
 			Progress.open_map_select = false
@@ -15467,12 +15611,51 @@ func _apply_settings() -> void:
 	var aa := Viewport.MSAA_2X if (Progress.gfx_level() == 0 and not OS.has_feature("mobile")) else Viewport.MSAA_DISABLED
 	if get_viewport().msaa_3d != aa:
 		get_viewport().msaa_3d = aa
+	# 3D resolution: full on High, a little lower on Medium in the browser, three quarters on Low
+	var s3: float = [1.0, 0.85 if OS.has_feature("web") else 1.0, 0.75][Progress.gfx_level()]
+	if not is_equal_approx(get_viewport().scaling_3d_scale, s3):
+		get_viewport().scaling_3d_scale = s3
+	if Progress.gfx_level() > 0:
+		for sun in find_children("*", "DirectionalLight3D", false, false):
+			(sun as DirectionalLight3D).shadow_enabled = false
 	var sc := clampf(float(Progress.setting("ui_scale")), 0.8, 1.6)
 	if not is_equal_approx(get_tree().root.content_scale_factor, sc):
 		get_tree().root.content_scale_factor = sc
 		if cam != null:
 			_frame_camera()
+	if controls != null:
+		controls.layout_hud()
 	_refresh_auto_button()
+
+
+## Graphics on Auto: the first 5 seconds of battle (and 5 more after each step down) under 45 frames a second step
+## the graphics down one level for the rest of the session. Never up.
+var _fps_t := 0.0
+var _fps_n := 0
+func _gfx_watch(delta: float) -> void:
+	if not started or demo or overlay.visible or Progress.gfx_auto_settled or int(Progress.setting("gfx")) >= 0 or Progress.gfx_level() >= 2:
+		_fps_t = 0.0
+		_fps_n = 0
+		return
+	_fps_t += delta
+	_fps_n += 1
+	if _fps_t < 5.0:
+		return
+	var fps := _fps_n / _fps_t
+	_fps_t = 0.0
+	_fps_n = 0
+	if fps >= 45.0:
+		Progress.gfx_auto_settled = true
+	elif Progress.gfx_step_down():
+		_apply_settings()
+		_toast("Graphics lowered to %s to keep the game smooth" % Progress.GFX_NAMES[Progress.gfx_level()].capitalize(), C_TEXT)
+
+
+## Keyboard, controller or touch was used last: the touch-only pause button and the hints follow it.
+func _on_input_mode() -> void:
+	if btn_pause != null and started:
+		btn_pause.visible = not paused and not overlay.visible and detail_open == 0 and controls.touch_ui()
+	controls.refresh_hints()
 
 
 func _refresh_auto_button() -> void:
@@ -15503,9 +15686,9 @@ func _gfx_picker() -> HBoxContainer:
 	var row := HBoxContainer.new()
 	row.add_theme_constant_override("separation", 8)
 	var btns := []
-	for i in 3:
-		var b := _button(Progress.GFX_NAMES[i], Color(0.3, 0.3, 0.36), 17)
-		b.custom_minimum_size = Vector2(138, 60)
+	for i in range(-1, 3):                          # -1 Auto (the default), then High, Medium, Low
+		var b := _button("AUTO" if i < 0 else Progress.GFX_NAMES[i], Color(0.3, 0.3, 0.36), 17)
+		b.custom_minimum_size = Vector2(112, 60)
 		b.autowrap_mode = TextServer.AUTOWRAP_OFF
 		btns.append(b)
 		row.add_child(b)
@@ -15514,11 +15697,11 @@ func _gfx_picker() -> HBoxContainer:
 			Progress.data.settings.gfx = i
 			Progress.save()
 			_apply_settings()
-			_toast("Graphics: %s (fully applies on the next map load)" % Progress.GFX_NAMES[i], C_GOLD)
+			_toast("Graphics: %s (fully applies on the next map load)" % ("AUTO (%s)" % Progress.GFX_NAMES[Progress.gfx_level()] if i < 0 else Progress.GFX_NAMES[i]), C_GOLD)
 			for j in btns.size():
-				_skin_button(btns[j], "tab_on" if j == i else "tab_off"))
+				_skin_button(btns[j], "tab_on" if j == i + 1 else "tab_off"))
 	for j in btns.size():
-		_skin_button(btns[j], "tab_on" if j == Progress.gfx_level() else "tab_off")
+		_skin_button(btns[j], "tab_on" if j == clampi(int(Progress.setting("gfx")), -1, 2) + 1 else "tab_off")
 	return row
 
 
@@ -15555,7 +15738,7 @@ func _place_picker() -> HBoxContainer:
 func _scale_picker() -> HBoxContainer:
 	var row := HBoxContainer.new()
 	row.add_theme_constant_override("separation", 8)
-	var names := ["NORMAL", "LARGE", "HUGE"]
+	var names := ["SMALL", "MEDIUM", "LARGE"]
 	var btns := []
 	for i in Progress.UI_SCALES.size():
 		var v: float = Progress.UI_SCALES[i]
@@ -15599,6 +15782,15 @@ func _slider(key: String) -> HSlider:
 	return sl
 
 
+func _controls_button() -> Button:
+	var b := _button("CONTROLS", Color(0.24, 0.36, 0.58), 20)
+	b.custom_minimum_size = Vector2(250, 60)
+	b.pressed.connect(func():
+		_sfx("click")
+		controls.open_panel())
+	return b
+
+
 func _open_settings() -> void:
 	var box: VBoxContainer = settings_panel.get_meta("box")
 	_reveal(settings_panel)
@@ -15609,13 +15801,14 @@ func _open_settings() -> void:
 	box.add_theme_constant_override("separation", 10)
 	var rows := [
 		["Text and button size", _scale_picker()],
+		["Controls (keyboard, controller and touch)", _controls_button()],
 		["Music volume", _slider("music")],
 		["Sound effects", _slider("sfx")],
 		["Auto-start waves", _toggle_button("auto_start")],
 		["Screen shake", _toggle_button("shake")],
 		["Gold popups", _toggle_button("popups")],
 		["Glow effects (turn off on slow phones)", _toggle_button("glow")],
-		["Graphics (Safe or Minimal if the game crashes)", _gfx_picker()],
+		["Graphics (Auto suits this device; Medium or Low if the game is slow or crashes)", _gfx_picker()],
 		["Tower placement", _place_picker()],
 	]
 	for r in rows:
@@ -17348,9 +17541,10 @@ func _input(event: InputEvent) -> void:
 				if not b.disabled and not b.toggle_mode and b.get_draw_mode() in [BaseButton.DRAW_PRESSED, BaseButton.DRAW_HOVER_PRESSED]:
 					b.disabled = true
 					b.disabled = false
-		_ds_sc.scroll_vertical = int(_ds_scroll0 - d.y)
+		var dsens := float(Progress.setting("drag_sens"))       # Settings > Controls > Drag sensitivity
+		_ds_sc.scroll_vertical = int(_ds_scroll0 - d.y * dsens)
 		var dt := maxf(0.016, _now() - _ds_prev_t)
-		var v := (_ds_prev_y - mm.position.y) / dt
+		var v := (_ds_prev_y - mm.position.y) / dt * dsens
 		_ds_vel = lerpf(_ds_vel, v, 0.6)
 		_ds_prev_y = mm.position.y
 		_ds_prev_t = _now()
