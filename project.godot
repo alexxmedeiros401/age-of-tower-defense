@@ -13,6 +13,7 @@ config/features=PackedStringArray("4.7", "GL Compatibility")
 
 Progress="*res://game/progress.gd"
 Packs="*res://game/packs.gd"
+Arcade="*res://game/arcade.gd"
 
 [display]
 
