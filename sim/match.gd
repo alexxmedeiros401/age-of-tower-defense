@@ -53,6 +53,7 @@ var boards: Array = []           # Sim
 var board_seats: Array = []      # board -> [seats]
 var heroes: Array = []           # seat -> hero id
 var turn := 0                    # the next turn to run
+var sub_tick := 0                # ticks of the current turn already run
 var inbox := {}                  # turn -> {seat: [cmds]}
 var last_from := {}              # seat -> the newest turn received from it
 var departed := {}               # seat -> the first turn it no longer sends (it plays as a bot from then on)
@@ -129,6 +130,7 @@ func setup(p_kind: String, p_map: String, p_seed: int, p_players: Array, p_heroe
 		sim.seat(sim.view_seat)
 		boards.append(sim)
 	turn = 0
+	sub_tick = 0
 	inbox.clear()
 	last_from.clear()
 	departed.clear()
@@ -251,6 +253,32 @@ func can_run() -> bool:
 
 
 func run_turn() -> void:
+	for i in TURN_TICKS:
+		if not step_tick():
+			break
+
+
+## One simulation tick of every board. At the start of a turn it needs every seat's commands for that turn and
+## returns false (nothing happens) while one is still missing. The game calls this once per tick so motion stays smooth.
+func step_tick() -> bool:
+	if over:
+		return false
+	if sub_tick == 0:
+		if not can_run():
+			return false
+		_begin_turn()
+	for b in boards:
+		b.step()
+	if kind != "coop":
+		_duel_tick()
+	_check_over()
+	sub_tick += 1
+	if sub_tick >= TURN_TICKS or over:
+		_end_turn()
+	return true
+
+
+func _begin_turn() -> void:
 	var got: Dictionary = inbox.get(turn, {})
 	inbox.erase(turn)
 	# seats that left become bots on their board from this turn
@@ -262,15 +290,12 @@ func run_turn() -> void:
 		if not got.has(s):
 			continue
 		for c in got[s]:
-			if c is Array:
+			if c is Array and not c.is_empty():
 				_apply(s, c)
-	for i in TURN_TICKS:
-		for b in boards:
-			b.step()
-		if kind != "coop":
-			_duel_tick()
-		if _check_over():
-			break
+
+
+func _end_turn() -> void:
+	sub_tick = 0
 	# boards nobody is watching: drop their events so they don't pile up
 	var mine := my_board()
 	for b in boards:
@@ -286,6 +311,16 @@ func run_turn() -> void:
 		if my_hashes.size() > 8:
 			my_hashes.erase(my_hashes.keys().min())
 	turn += 1
+
+
+## How many turns the furthest other phone is ahead of this one (they send DELAY turns ahead of where they are).
+func lead() -> int:
+	var best := 0
+	for s in seat_count:
+		if s == my_seat or not is_human(s):
+			continue
+		best = maxi(best, int(last_from.get(s, -1)) - DELAY - turn)
+	return best
 
 
 func _apply(s: int, c: Array) -> void:

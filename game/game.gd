@@ -5,6 +5,8 @@ extends Node3D
 const TerrainArt := preload("res://game/terrain_art.gd")
 const AgeUI := preload("res://game/age_ui.gd")
 var unit_art := preload("res://game/unit_art.gd").new()
+var online_ui = null            # game/online_ui.gd: the ONLINE button, lobby and online battle HUD
+var _online_done := false
 var stone_age := false
 var wave_preview: PanelContainer
 var preview_wave := -1
@@ -156,6 +158,9 @@ var theme: Dictionary
 
 func _ready() -> void:
 	get_tree().node_added.connect(_no_scrollbar)
+	online_ui = preload("res://game/online_ui.gd").new(self)
+	if Net.online() and Progress.current_map == "":
+		Net.leave()          # back on Home from an online match
 	for a in OS.get_cmdline_user_args():
 		if a.begins_with("--map="):
 			Progress.current_map = a.trim_prefix("--map=")
@@ -193,6 +198,11 @@ func _ready() -> void:
 		sim.apply_perks(Progress.sim_perks())
 		sim.hp_mult *= Progress.timeline_hp_mult()
 	_apply_tech()
+	if Net.online():
+		# an online match: the board comes from the shared Match (same seed and rules on every phone; no perks,
+		# Workshop tech or hero levels, so everyone plays on equal terms)
+		sim = Net.current.my_board()
+		defs = sim.defs
 	menu_only = Packs.home_only()
 	if not menu_only:
 		_build_world()
@@ -202,6 +212,11 @@ func _ready() -> void:
 		_update_hud(0.0)
 	else:
 		_build_confirm_bar()
+	if Net.online():
+		online_ui.build_hud(ui_root)
+		for b in [btn_speed, btn_auto]:
+			if b != null:
+				b.visible = false
 	_apply_settings()
 	demo = "--demo" in OS.get_cmdline_user_args()
 	if Progress.current_map == "" and not demo and not "--autowin" in OS.get_cmdline_user_args():
@@ -232,6 +247,8 @@ func _ready() -> void:
 		warning.dialog_text = Progress.save_notice
 		add_child(warning)
 		warning.popup_centered()
+	if Progress.current_map == "" and title_screen != null:
+		online_ui.on_home()
 
 
 # =================================================================== helpers
@@ -3544,11 +3561,33 @@ func _unit_rim(parent: Node3D, radius: float, hero := false) -> void:
 	rim.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 
 
+func _ally_ring(n: Node3D, seat: int) -> void:
+	if not Net.online() or seat == sim.view_seat:
+		return
+	var m: Match = Net.current
+	var col := m.seat_color(m.global_seat(int(m.seat_board[m.my_seat]), seat))
+	var ring := MeshInstance3D.new()
+	var tm := TorusMesh.new()
+	tm.inner_radius = 0.62
+	tm.outer_radius = 0.74
+	tm.rings = 24
+	tm.ring_segments = 6
+	ring.mesh = tm
+	ring.scale = Vector3(1, 0.15, 1)
+	ring.position.y = 0.06
+	var mat := StandardMaterial3D.new()
+	mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	mat.albedo_color = col
+	ring.material_override = mat
+	n.add_child(ring)
+
+
 func _spawn_tower_node(t: Dictionary) -> void:
 	var n := _make_tower_visual(t.type)
 	n.position = _v3(t.pos)
 	add_child(n)
 	_add_unit_deco(n)
+	_ally_ring(n, int(t.get("seat", 0)))
 	tower_nodes[t.id] = n
 	_refresh_tower_node(t)
 	_ring_fx(_v3(t.pos, 0.2), 1.1, Color(1, 0.9, 0.5), 0.4)
@@ -3565,6 +3604,7 @@ func _spawn_hero_node() -> void:
 	n.position = _v3(h.pos)
 	add_child(n)
 	_add_unit_deco(n)
+	_ally_ring(n, int(h.get("seat", 0)))
 	const HERO_RIM := 1.13
 	_unit_rim(n, HERO_RIM, true)
 	if not _yard_marks.is_empty():
@@ -5337,6 +5377,8 @@ func _tick_effect(fx: Dictionary, dt: float, landed: Array) -> bool:
 # =================================================================== loop
 func _process(delta: float) -> void:
 	time_s += delta
+	if online_ui != null:
+		online_ui.tick(delta)
 	_tick_viewers(delta)
 	_drag_scroll_tick(delta)
 	_fit_modals()
@@ -5344,13 +5386,15 @@ func _process(delta: float) -> void:
 		if toast_t > 0 or banner_t > 0:
 			_update_hud(delta)
 		return
-	if paused or (started and detail_open > 0):
+	if (paused or (started and detail_open > 0)) and not Net.online():     # (online, the match never waits)
 		_update_hud(0.0)
 		_hq_anim_freeze()
 		return
 	_auto_start(delta)
 	_attract_tick()
-	if (started or attract) and not sim.match_over():
+	if Net.online() and started:
+		_online_step(delta)
+	elif (started or attract) and not sim.match_over():
 		accum += delta * speed
 		var steps := 0
 		while accum >= TICK and steps < MAX_STEPS_PER_FRAME:
@@ -5377,9 +5421,50 @@ func _process(delta: float) -> void:
 	cam.position = cam_base + Vector3(randf_range(-1, 1), 0, randf_range(-1, 1)) * sk * sk * 0.6
 
 
+## Online: run the shared match one tick at a time. A tick at the start of a turn waits until every player's
+## commands for it have arrived; when other phones are ahead (this one was busy loading), catch up quickly.
+func _online_step(delta: float) -> void:
+	var m: Match = Net.current
+	if m.over:
+		_online_over()
+		return
+	accum += delta
+	var cap := MAX_STEPS_PER_FRAME
+	if m.lead() > Match.DELAY + 1:
+		cap = 36
+		accum = maxf(accum, TICK * cap)
+	var steps := 0
+	while accum >= TICK and steps < cap:
+		if not m.step_tick():
+			accum = minf(accum, TICK)
+			break
+		accum -= TICK
+		steps += 1
+	if steps >= cap:
+		accum = minf(accum, TICK)
+	if m.over:
+		_online_over()
+
+
+func _online_over() -> void:
+	if _online_done:
+		return
+	_online_done = true
+	_cancel_placing()
+	Net.finish()
+	var m: Match = Net.current
+	_sfx("victory" if m.result == "won" else "defeat")
+	var rewards := _award(m.result == "won")
+	online_ui.show_results(rewards)
+
+
+func _net_xy(p: Vector2) -> Array:
+	return [int(round(p.x * 100.0)), int(round(p.y * 100.0))]
+
+
 ## Once the player has started wave 1, later waves start by themselves (if Auto-start is on).
 func _auto_start(delta: float) -> void:
-	if not started or demo or sim.wave < 1 or overlay.visible or not Progress.setting("auto_start"):
+	if not started or demo or sim.wave < 1 or overlay.visible or not Progress.setting("auto_start") or Net.online():
 		auto_t = -1.0
 		return
 	if sim.can_start_wave() and sim.enemies.is_empty() and (sim.wave < sim.total_waves or sim.endless):
@@ -5439,6 +5524,11 @@ func _handle_events() -> void:
 				if ev1.e == "kill" and (ev1.pos as Vector2).distance_to(ev0.pos) <= float(ev0.get("splash", 0.0)) + 0.3:
 					_atk_pending[int(ev1.id)] = true
 	for ev in sim.events:
+		if sim.seat_count > 1:
+			# an ally's hero event plays out on that ally's hero (it becomes the current seat for the visuals)
+			sim.seat(int(ev.get("seat", sim.view_seat)) if ev.e in ["hero_place", "hero_level", "ability", "quake_land"] else sim.view_seat)
+		if Net.online():
+			online_ui.on_event(ev)
 		match ev.e:
 			"place":
 				_spawn_tower_node(sim.get_tower(ev.id))
@@ -5788,12 +5878,14 @@ func _handle_events() -> void:
 				_toast("Wave %d cleared!  +%d gold" % [ev.wave, ev.bonus], C_COIN)
 				_sfx("coin", -4.0, 0.0)
 			"victory":
-				if not attract:
+				if not attract and not Net.online():
 					_show_overlay(true)
 			"defeat":
-				if not attract:
+				if not attract and not Net.online():
 					_show_overlay(false)
 	sim.events.clear()
+	if sim.seat_count > 1:
+		sim.seat(sim.view_seat)
 	if _yard_marks.size() != yard_count and _yard_terrain != null:
 		_yard_terrain.paint_landmarks(_yard_marks)
 		if _yard_marks.is_empty():
@@ -10582,8 +10674,7 @@ func _sync_visuals(alpha: float) -> void:
 		elif pn.has_meta("spin"):
 			pn.rotation += Vector3(8, 5, 0) * pdt
 	var units: Array = sim.towers.duplicate()
-	if sim.hero != null:
-		units.append(sim.hero)
+	units.append_array(sim.heroes_on_field())
 	for t in units:
 		if not tower_nodes.has(t.id):
 			continue
@@ -10637,7 +10728,7 @@ func _ground_point(screen: Vector2) -> Vector2:
 
 func _notification(what: int) -> void:
 	if what == NOTIFICATION_WM_GO_BACK_REQUEST or what == NOTIFICATION_APPLICATION_PAUSED or what == NOTIFICATION_APPLICATION_FOCUS_OUT:
-		if started and overlay != null and not overlay.visible and not paused and not demo:
+		if started and overlay != null and not overlay.visible and not paused and not demo and not Net.online():
 			_set_paused(true)
 
 
@@ -10893,6 +10984,11 @@ func _commit_place(gp: Vector2) -> bool:
 		return false
 	if placing == HERO_PLACING:
 		var herr := sim.hero_placement_error(gp)
+		if herr == "" and Net.online():
+			Net.queue(["h"] + _net_xy(gp))
+			_cancel_placing()
+			_ring_fx(_v3(gp, 0.2), 1.2, C_GOLD, 0.6)
+			return true
 		if herr == "":
 			sim.place_hero(gp)
 			_cancel_placing()
@@ -10903,6 +10999,12 @@ func _commit_place(gp: Vector2) -> bool:
 		_sfx("error", -4.0, 0.0)
 		return false
 	var err := sim.placement_error(placing, gp)
+	if err == "" and Net.online():
+		Net.queue(["p", placing] + _net_xy(gp))
+		_cancel_placing()
+		_ring_fx(_v3(gp, 0.2), 1.0, C_GOLD, 0.5)
+		_sfx("place", -6.0)
+		return true
 	if err == "":
 		var id := sim.place_tower(placing, gp)
 		_cancel_placing()
@@ -11028,6 +11130,11 @@ func _deselect() -> void:
 func _on_start_pressed() -> void:
 	if _battle_input_blocked():
 		return
+	if Net.online():
+		if sim.can_start_wave():
+			Net.queue(["w"])
+			_sfx("click", -6.0)
+		return
 	if sim.start_wave():
 		_sfx("click", -6.0)
 
@@ -11037,6 +11144,8 @@ func _on_hero_button() -> void:
 		return
 	if sim.hero == null:
 		_begin_placing(HERO_PLACING)
+	elif sim.ability_ready() and Net.online():
+		Net.queue(["a"])
 	elif sim.ability_ready():
 		sim.use_ability()
 		_handle_events()
@@ -11469,7 +11578,10 @@ func _build_hud() -> void:
 	btn_target.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	btn_target.tooltip_text = "First: closest to your base. Strong: toughest robot (use for bosses). Close: nearest. Last: furthest back."
 	btn_target.pressed.connect(func():
-		if selected != -1:
+		if selected != -1 and Net.online():
+			Net.queue(["t", selected])
+			_sfx("click", -6.0)
+		elif selected != -1:
 			sim.cycle_target(selected)
 			_sfx("click", -6.0)
 			_show_tower_panel(selected))
@@ -11488,7 +11600,10 @@ func _build_hud() -> void:
 	btn_sell = _button("", Color(0.62, 0.22, 0.16), 24)
 	btn_sell.custom_minimum_size = Vector2(0, 58)
 	btn_sell.pressed.connect(func():
-		if selected != -1 and sim.get_tower(selected) != null:
+		if selected != -1 and sim.get_tower(selected) != null and Net.online():
+			Net.queue(["s", selected])
+			_deselect()
+		elif selected != -1 and sim.get_tower(selected) != null:
 			sim.sell_tower(selected)
 			_handle_events()
 			_deselect())
@@ -12181,6 +12296,7 @@ func _build_main_menu(root: Control) -> void:
 			hero_badge = true
 	var cm := _continue_map()
 	_campaign_navigation(row, hid, cm, era_now, tower_badge, hero_badge, stars)
+	online_ui.entry(title_screen)
 	var ver := _label("v%s" % str(ProjectSettings.get_setting("application/config/version", "")), 16, Color(0.62, 0.67, 0.75), 4)
 	ver.anchor_top = 1.0
 	ver.anchor_bottom = 1.0
@@ -13162,6 +13278,14 @@ func _upgrade_card(tid: String, o: Dictionary, tier: int, tower_id: int, tall :=
 	b.set_meta("cost", int(o.cost))
 	b.set_meta("cost_lbl", cl)
 	b.pressed.connect(func():
+		if Net.online():
+			if sim.gold >= int(o.cost):
+				Net.queue(["u", tower_id, key])
+				_sfx("upgrade", -6.0)
+			else:
+				_toast("Not enough gold", Color(1, 0.45, 0.4))
+				_sfx("error", -4.0, 0.0)
+			return
 		if not sim.upgrade_tower(tower_id, key):
 			_toast("Not enough gold", Color(1, 0.45, 0.4))
 			_sfx("error", -4.0, 0.0)
@@ -14020,6 +14144,13 @@ func _start_game() -> void:
 	_sfx("click")
 	if not demo and Progress.new_age() == _era():
 		Progress.clear_new_age()
+	if Net.online():
+		# this phone starts sending its turns once the battlefield is on screen
+		RenderingServer.frame_post_draw.connect(Net.battle_ready, CONNECT_ONE_SHOT)
+		var kname := str(Match.MODES[Net.current.kind].name)
+		_toast("%s: place your hero for free, then build. Your towers have your colour." % kname, C_TEXT)
+		toast_t = 5.0
+		return
 	if not demo and not _capture_run() and _first_visit():
 		if map_id == _first_map_of(_era()):          # the first match of an age opens with its title card
 			_era_title_card(_era(), func(): _robot_roster(map_id, true))
@@ -14065,6 +14196,9 @@ func _show_tower_panel(id: int) -> void:
 	tower_actions.visible = true
 	for c in up_box.get_children():
 		c.queue_free()
+	var ally := Net.online() and int(t.get("seat", 0)) != sim.view_seat
+	if ally:
+		sim.seat(int(t.seat))          # (an ally's hero: read its own stats; back to ours below)
 	var s: Dictionary = sim._effective_stats(t)
 	var rate := 1.0 / float(s.cooldown)
 	var lines := ""
@@ -14141,8 +14275,16 @@ func _show_tower_panel(id: int) -> void:
 		btn_sell.visible = true
 		btn_sell.text = "SELL  +%d gold" % sim.sell_value(t)
 		aura_range.visible = false
+	if ally:
+		var m: Match = Net.current
+		var owner := m.global_seat(int(m.seat_board[m.my_seat]), int(t.seat))
+		lines = "Built by %s\n" % m.seat_name(owner) + lines
+		for c2 in up_box.get_children():
+			c2.queue_free()
+		btn_sell.visible = false
+		sim.seat(sim.view_seat)
 	lbl_t_info.text = lines
-	btn_target.visible = s.kind != "pulse"
+	btn_target.visible = s.kind != "pulse" and not ally
 	btn_target.text = "TARGET: %s" % str(t.target).to_upper()
 	sel_range.position = _v3(t.pos, 0.12)
 	sel_range.scale = Vector3(float(s.range), 1, float(s.range))

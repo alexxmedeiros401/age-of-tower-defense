@@ -50,6 +50,13 @@ func for_map(map_id: String, hero_id: String) -> Array:
 	var out: Array = (index.get("maps", {}).get(map_id, []) as Array).duplicate()
 	if index.get("packs", {}).has("hero_" + hero_id):
 		out.append("hero_" + hero_id)
+	# an online match: every hero on the field
+	var net = get_node_or_null("/root/Net")
+	if net != null and net.current != null and str(net.current.map_id) == map_id:
+		for h in net.current.heroes:
+			var pid := "hero_" + str(h)
+			if index.get("packs", {}).has(pid) and not (pid in out):
+				out.append(pid)
 	return out
 
 
