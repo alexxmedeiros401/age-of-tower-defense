@@ -14,6 +14,7 @@ var _bar: ProgressBar
 var _pct: Label
 var _note: Label
 var _retry: Button
+var _home: Button
 var _busy := false
 
 
@@ -28,18 +29,40 @@ func _ready() -> void:
 
 
 func _run() -> void:
+	if _busy:
+		return
 	_busy = true
+	_need.clear()
+	if _bar != null:
+		_bar.value = 0
+		_pct.text = "Checking files..."
+		_note.visible = false
+		_retry.visible = false
+		_home.visible = false
+	if not Packs.booted:
+		_build(Packs.target_map())
+		_pct.text = "Checking files..."
 	if not await Packs.boot():
 		_fail()
 		return
 	var map_id := Packs.target_map()
-	_need = Packs.for_map(map_id, Packs.target_hero())
-	Packs.release_except(_need)
-	var todo := Packs.missing(_need)
-	if not todo.is_empty():
-		print("Packs: %s needs %d pack(s), fetching %d (%.1f MB)" % [map_id, _need.size(), todo.size(), float(Packs.progress(todo)[1]) / 1048576.0])
+	if Packs.home_only():
+		# Home has no battle dependencies. The music can arrive after the menu.
+		Packs.release_except([])
+		get_tree().change_scene_to_file(GAME_SCENE)
+		return
+	var hero_id := Packs.target_hero()
+	if Packs.split and (not Packs.index.maps.has(map_id) or not Packs.index.packs.has("hero_" + hero_id)):
+		Packs.error = "This map or hero is missing from the build. Reopen the game in the Arcade."
+		_fail()
+		return
+	var required := Packs.for_map(map_id, hero_id)
+	Packs.release_except(required)
+	_need = Packs.missing(required)
+	if not _need.is_empty():
+		print("Packs: %s needs %d pack(s), fetching %d (%.1f MB)" % [map_id, required.size(), _need.size(), float(Packs.progress(_need)[1]) / 1048576.0])
 		_build(map_id)
-	if not await Packs.ensure(_need):
+	if not await Packs.ensure(required):
 		_fail()
 		return
 	_busy = false
@@ -50,8 +73,8 @@ func _process(_dt: float) -> void:
 	if _bar == null or not _busy or _need.is_empty():
 		return
 	var p := Packs.progress(_need)
-	var frac := float(p[0]) / maxf(1.0, float(p[1]))
-	_bar.value = lerpf(_bar.value, frac * 100.0, 0.25)
+	var frac := minf(0.99, float(p[0]) / maxf(1.0, float(p[1])))
+	_bar.value = frac * 100.0
 	_pct.text = "%d%%   -   %.0f of %.0f MB" % [int(frac * 100.0), float(p[0]) / 1048576.0, float(p[1]) / 1048576.0]
 
 
@@ -109,11 +132,27 @@ func _build(map_id: String) -> void:
 	_retry.custom_minimum_size = Vector2(280, 70)
 	_retry.size_flags_horizontal = Control.SIZE_SHRINK_CENTER
 	_retry.visible = false
-	_retry.pressed.connect(func():
-		_retry.visible = false
-		_note.visible = false
-		_run())
-	box.add_child(_retry)
+	_retry.pressed.connect(_run)
+	var actions := HBoxContainer.new()
+	actions.alignment = BoxContainer.ALIGNMENT_CENTER
+	actions.add_theme_constant_override("separation", 18)
+	box.add_child(actions)
+	actions.add_child(_retry)
+	_home = Button.new()
+	_home.text = "HOME"
+	_home.add_theme_font_override("font", FONT)
+	_home.add_theme_font_size_override("font_size", 30)
+	_home.custom_minimum_size = _retry.custom_minimum_size
+	_home.visible = false
+	_home.pressed.connect(func():
+		if _busy:
+			return
+		_busy = true
+		Progress.current_map = ""
+		Progress.open_map_select = false
+		Progress.open_legacy = false
+		Packs.travel())
+	actions.add_child(_home)
 
 
 func _fail() -> void:
@@ -121,6 +160,7 @@ func _fail() -> void:
 	_build(Packs.target_map())
 	_note.text = Packs.error if Packs.error != "" else "Something went wrong loading the game."
 	_note.visible = true
+	_home.visible = not Progress.current_map.is_empty()
 	_retry.visible = true
 	_retry.grab_focus()
 

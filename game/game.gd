@@ -142,6 +142,7 @@ var lbl_hero_level: Label
 var hero_xp_fill: ColorRect
 var btn_hero: Button
 var demo := false
+var menu_only := false
 var attract := false          # main-menu background: the newest era map plays itself
 var test_mode := false        # --demo / --autowin: every hero and tower available
 var lbl_scrap: Label
@@ -192,10 +193,15 @@ func _ready() -> void:
 		sim.apply_perks(Progress.sim_perks())
 		sim.hp_mult *= Progress.timeline_hp_mult()
 	_apply_tech()
-	_build_world()
+	menu_only = Packs.home_only()
+	if not menu_only:
+		_build_world()
 	_build_audio()
 	_build_hud()
-	_build_confirm_bar()
+	if menu_only:
+		_update_hud(0.0)
+	else:
+		_build_confirm_bar()
 	_apply_settings()
 	demo = "--demo" in OS.get_cmdline_user_args()
 	if Progress.current_map == "" and not demo and not "--autowin" in OS.get_cmdline_user_args():
@@ -240,9 +246,12 @@ func _res(path: String) -> Resource:
 ## surface that carries vertex colors (shared materials, so this runs once per model file).
 var _vc_done := {}
 func _inst(path: String, showcase := false) -> Node3D:
-	var model: Node3D = (_res(path) as PackedScene).instantiate()
-	if not _vc_done.has(path):
-		_vc_done[path] = true
+	# A catalogue visit must not pin the whole scene in the battle cache.
+	var scene := (load(path) if showcase else _res(path)) as PackedScene
+	var model: Node3D = scene.instantiate()
+	if showcase or not _vc_done.has(path):
+		if not showcase:
+			_vc_done[path] = true
 		for mi in model.find_children("*", "MeshInstance3D", true, false):
 			var mesh := (mi as MeshInstance3D).mesh as ArrayMesh
 			if mesh == null:
@@ -3184,6 +3193,9 @@ func _sound(path: String) -> AudioStream:
 	return Progress.sound_cache[path]
 
 
+var _pending_music := ""
+
+
 func _build_audio() -> void:
 	_bus("Music")
 	_bus("SFX")
@@ -3199,11 +3211,27 @@ func _build_audio() -> void:
 		"Classical Age": "music_classical.ogg", "Medieval Age": "music_medieval.ogg", "Gunpowder Age": "music_gunpowder.ogg",
 		"Industrial Age": "music_industrial.ogg", "Modern Age": "music_modern.ogg", "Digital Age": "music_digital.ogg",
 		"The Data Center": "music_datacenter.ogg"}.get(_era(), "music_stone_age.wav")
-	music.stream = _sound("res://assets/audio/" + mfile)
+	var path := "res://assets/audio/" + mfile
+	if not Packs.split or Progress.sound_cache.has(path) or Packs.has(path):
+		music.stream = _sound(path)
+	else:
+		_pending_music = path
 	music.volume_db = -9.0
 	music.bus = "Music"
 	add_child(music)
 	music.finished.connect(func(): music.play())
+
+
+func _load_music(path: String) -> void:
+	if not is_inside_tree() or path != _pending_music or float(Progress.setting("music")) <= 0.01:
+		return
+	_pending_music = ""
+	var id := Packs.pack_of(path)
+	if not id.is_empty() and await Packs.ensure([id]) and is_inside_tree():
+		music.stream = _sound(path)
+		music.play()
+	else:
+		_pending_music = path
 
 
 func _sfx(name: String, vol_db := 0.0, pitch_var := 0.08, min_gap := 0.04) -> void:
@@ -5312,6 +5340,10 @@ func _process(delta: float) -> void:
 	_tick_viewers(delta)
 	_drag_scroll_tick(delta)
 	_fit_modals()
+	if menu_only:
+		if toast_t > 0 or banner_t > 0:
+			_update_hud(delta)
+		return
 	if paused or (started and detail_open > 0):
 		_update_hud(0.0)
 		_hq_anim_freeze()
@@ -11569,7 +11601,7 @@ func _map_entry(mid: String) -> Dictionary:
 func _start_attract() -> void:
 	if title_art != null:
 		# The illustrated title covers the world. Keep the menu music without playing an invisible battle.
-		if music != null:
+		if music != null and music.stream != null:
 			music.play()
 		return
 	attract = true
@@ -11577,7 +11609,7 @@ func _start_attract() -> void:
 	sim.lives = 999999
 	_demo_build(30000)
 	_frame_camera()
-	if music != null:
+	if music != null and music.stream != null:
 		music.play()
 
 
@@ -12486,10 +12518,12 @@ func _model_viewer(path: String, size: Vector2) -> SubViewportContainer:
 	svc.stretch = true
 	svc.custom_minimum_size = size
 	svc.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	Packs.watch_preview(Packs.pack_of(path), svc)
 	if Packs.has(path):
 		_fill_model_viewer(svc, path)
 	else:
-		_model_viewer_later(svc, path)
+		# A cached or local pack may finish synchronously. Start after the viewer enters the tree.
+		svc.ready.connect(_model_viewer_later.bind(svc, path), CONNECT_ONE_SHOT)
 	return svc
 
 
@@ -12513,7 +12547,7 @@ func _model_viewer_later(svc: SubViewportContainer, path: String) -> void:
 	note.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	v.add_child(note)
 	var ok: bool = await Packs.ensure([Packs.pack_of(path)])
-	if not is_instance_valid(svc) or not svc.is_inside_tree():
+	if not is_instance_valid(svc) or not svc.is_inside_tree() or svc.is_queued_for_deletion():
 		return
 	if ok:
 		hold.queue_free()
@@ -13628,6 +13662,15 @@ func _eras() -> Array:
 
 func _build_map_select(root: Control) -> void:
 	map_select = _modal(root, 0.6)
+	if menu_only:
+		var backdrop := TextureRect.new()
+		backdrop.texture = _menu_ground(map_id)
+		backdrop.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+		backdrop.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_COVERED
+		backdrop.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		backdrop.set_anchors_preset(Control.PRESET_FULL_RECT)
+		backdrop.show_behind_parent = true
+		map_select.add_child(backdrop)
 	map_select.set_meta("full_h", true)
 	var box: VBoxContainer = map_select.get_meta("box")
 	box.set_meta("want_w", 1300.0)
@@ -13972,7 +14015,7 @@ func _start_game() -> void:
 	started = true
 	title_screen.visible = false
 	map_select.visible = false
-	if not demo:
+	if not demo and music.stream != null:
 		music.play()
 	_sfx("click")
 	if not demo and Progress.new_age() == _era():
@@ -15269,6 +15312,8 @@ func _build_pause_menu(root: Control) -> void:
 
 
 func _apply_settings() -> void:
+	if not _pending_music.is_empty() and float(Progress.setting("music")) > 0.01:
+		_load_music.call_deferred(_pending_music)
 	for pair in [["Music", "music"], ["SFX", "sfx"]]:
 		var i := _bus(pair[0])
 		var v := float(Progress.setting(pair[1]))

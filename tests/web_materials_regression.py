@@ -18,6 +18,16 @@ class WebMaterials(unittest.TestCase):
         web.add_textures(plan)
         cls.packs = {p["id"]: p for p in plan["packs"]}
 
+    def test_menu_music_is_optional(self):
+        plan = web.make_plan(web.ROOT)
+        required = {p for ids in plan["maps"].values() for p in ids}
+        for age in plan["ages"]:
+            key = "music_" + age
+            self.assertNotIn(key, required)
+            self.assertEqual(len(self.packs[key]["roots"]), 1)
+            self.assertTrue(self.packs[key]["roots"][0].startswith("res://assets/audio/music_"))
+            self.assertFalse(any("/audio/" in path for path in self.packs["age_" + age]["roots"]))
+
     def test_budget_and_export_preset(self):
         hero = self.packs["hero_ugo"]
         self.assertIn("res://assets/heroes/ugo_hero_normal.jpg", hero["textures"])

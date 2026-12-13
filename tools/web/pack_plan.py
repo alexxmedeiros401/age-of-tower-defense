@@ -4,13 +4,14 @@ The web build (tools/web/build_web.py) ships a small core pack in the start chun
 the game fetches when it needs them (game/packs.gd):
 
     core                 code, data, UI, fonts, sound effects, shaders, the time portal      -> index.pck
-    robots               robots that march in two or more ages (stay loaded)                 -> packs/shared/
-    age_<age>            the age's city, music and the robots only it has                    -> packs/<age>/
+    robots               robots that march in two or more ages                               -> packs/shared/
+    age_<age>            the age's city and the robots only it has                           -> packs/<age>/
+    music_<age>          background track, fetched separately when audio is on               -> packs/<age>/
     map_<map>            the map's painted ground and its decor kit                          -> packs/<age>/
     tower_<tower>        one tower (model and textures)                                      -> packs/<age>/
     hero_<hero>          one hero. Heroes can be fielded in any age, so each is its own pack -> packs/<age>/
 
-Towers and heroes are single packs because the Towers and Heros screens show a turning 3D model of any tower
+Towers and heroes are single packs because the Towers and Heroes screens show a turning 3D model of any tower
 or hero from any age the player has reached.
 
 Nothing here is a list to keep up by hand: add a tower, hero, robot or map to the data files and it lands in
@@ -123,7 +124,8 @@ def make_plan(root):
         if has("assets/decor/%s_city.glb" % age):
             roots.append("assets/decor/%s_city.glb" % age)
         if era in music and has("assets/audio/" + music[era]):
-            roots.append("assets/audio/" + music[era])
+            # Home streams this track without fetching city meshes and bosses.
+            add("music_" + age, age, ["assets/audio/" + music[era]])
         own = sorted(r for r, a in robot_ages.items() if a == {age} and has("assets/robots/%s.glb" % r))
         roots += ["assets/robots/%s.glb" % r for r in own]
         for r in own:

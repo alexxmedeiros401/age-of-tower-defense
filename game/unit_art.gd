@@ -163,13 +163,12 @@ const ELEVATION := {
 }
 
 var _finishes := [{}, {}]
-var _studio := [{}, {}]
 
 
 func apply(model: Node3D, low_detail: bool, showcase: bool) -> void:
 	var robot := model.scene_file_path.begins_with("res://assets/robots/")
-	var cache := _studio if showcase else _finishes
-	var materials: Dictionary = cache[int(low_detail)]
+	# Share materials within a preview, but release its textures when the viewer closes.
+	var materials: Dictionary = {} if showcase else _finishes[int(low_detail)]
 	for child in model.find_children("*", "MeshInstance3D", true, false):
 		var part := child as MeshInstance3D
 		if part.mesh == null:

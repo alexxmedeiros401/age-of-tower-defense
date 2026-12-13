@@ -16,6 +16,7 @@ signal pack_done(id: String, ok: bool)
 const LOADING_SCENE := "res://game/loading.tscn"
 const MAX_AT_ONCE := 3
 const TRIES := 3
+const STALL_MS := 15000
 
 var split := false            # this build keeps its art in packs (the web presets' custom feature "packs")
 var booted := false
@@ -29,6 +30,9 @@ var _jobs := {}               # pack id -> a fetch in flight (see _start)
 var _queue: Array = []
 var _failed := {}
 var _registered := {}
+var _required: Array = []
+var _preview_users := {}
+var _recent := ""
 
 
 func _ready() -> void:
@@ -86,6 +90,21 @@ func target_hero() -> String:
 	return hid
 
 
+## On split builds the illustrated Home screen and all map cards live in
+## the core. Only gameplay and automated battle captures need a world.
+func home_only() -> bool:
+	if not split or not Progress.current_map.is_empty():
+		return false
+	for arg in OS.get_cmdline_user_args():
+		if arg.begins_with("--map=") or arg.begins_with("--shoot") or arg in ["--demo", "--autowin"]:
+			return false
+	var mid := target_map()
+	for meta in Defs.map_list():
+		if meta.id == mid:
+			return has("res://assets/ui/titles/%s.webp" % str(meta.era).to_snake_case())
+	return false
+
+
 ## Use in place of get_tree().reload_current_scene(): goes through the loading screen when art may be missing.
 func travel() -> void:
 	if split:
@@ -94,35 +113,90 @@ func travel() -> void:
 		get_tree().reload_current_scene()
 
 
-## Reads packs/index.json once. False when it can't be had (no connection): the loading screen offers a retry.
+## The manifest comes from the same immutable build as the core. Reject a
+## mismatched file set before using its paths, sizes or resource identifiers.
+func _parse_index(text: String) -> Dictionary:
+	var json := JSON.new()
+	if json.parse(text) != OK or not json.data is Dictionary:
+		return {}
+	var doc: Dictionary = json.data
+	if doc.get("version") != ProjectSettings.get_setting("application/config/version"):
+		return {}
+	for field in ["packs", "maps", "roots", "uids"]:
+		if not doc.get(field) is Dictionary:
+			return {}
+	if doc.packs.is_empty() or doc.maps.is_empty():
+		return {}
+	for id in doc.packs:
+		var pack = doc.packs[id]
+		if not id.is_valid_ascii_identifier() or not pack is Dictionary:
+			return {}
+		var path = pack.get("file")
+		var size = pack.get("bytes")
+		var sha = pack.get("sha")
+		if not path is String or not path.get_base_dir().is_valid_ascii_identifier() or path.get_file() != id + ".pck" or path != path.get_base_dir() + "/" + id + ".pck":
+			return {}
+		if not (size is int or size is float) or size <= 0 or size > 64 * 1024 * 1024 or size != int(size):
+			return {}
+		if not sha is String or sha.length() not in [16, 64] or not sha.is_valid_hex_number(false) or sha[0] in ["-", "+"] or sha != sha.to_lower():
+			return {}
+	for deps in doc.maps.values():
+		if not deps is Array or deps.is_empty():
+			return {}
+		for id in deps:
+			if not id is String or not doc.packs.has(id):
+				return {}
+	for id in doc.roots.values():
+		if not id is String or not doc.packs.has(id):
+			return {}
+	for id in doc.uids:
+		if not doc.packs.has(id) or not doc.uids[id] is Dictionary:
+			return {}
+		for uid in doc.uids[id].values():
+			if not uid is String or not uid.is_valid_int():
+				return {}
+	return doc
+
+
+func _fetch_index() -> Dictionary:
+	var req := HTTPRequest.new()
+	req.timeout = 15.0
+	req.body_size_limit = 2 * 1024 * 1024
+	add_child(req)
+	var result := {}
+	for i in TRIES:
+		if i > 0:
+			await get_tree().create_timer(0.6 * i).timeout
+		if req.request(_base + "index.json") != OK:
+			continue
+		var res: Array = await req.request_completed
+		if int(res[0]) == HTTPRequest.RESULT_SUCCESS and int(res[1]) == 200:
+			result = _parse_index((res[3] as PackedByteArray).get_string_from_utf8())
+			if not result.is_empty():
+				break
+	req.queue_free()
+	return result
+
+
 func boot() -> bool:
 	if booted or not split:
 		return true
-	var text := ""
 	if _local:
-		text = FileAccess.get_file_as_string(_base + "index.json")
+		index = _parse_index(FileAccess.get_file_as_string(_base + "index.json"))
 		_store = _base
 	else:
 		_base = str(JavaScriptBridge.eval("new URL('packs/', document.baseURI).href", true)) if OS.has_feature("web") else ""
-		if _base == "":
-			error = "This build keeps its art in packs, and there is nowhere to fetch them from."
+		if not (_base.begins_with("https://") or _base.begins_with("http://")):
+			error = "Couldn't locate the game files. Reopen the game in the Arcade."
 			return false
 		_store = _pick_store()
-		var req := HTTPRequest.new()
-		add_child(req)
-		for i in TRIES:
-			if req.request(_base + "index.json") == OK:
-				var res: Array = await req.request_completed
-				if int(res[0]) == HTTPRequest.RESULT_SUCCESS and int(res[1]) == 200:
-					text = (res[3] as PackedByteArray).get_string_from_utf8()
-					break
-			await get_tree().create_timer(0.6 * (i + 1)).timeout
-		req.queue_free()
-	var parsed = JSON.parse_string(text) if text != "" else null
-	if not (parsed is Dictionary) or not parsed.has("packs"):
-		error = "Couldn't reach the game's files. Check your connection."
+		if _store.is_empty():
+			error = "Can't save game files. Free some space and try again."
+			return false
+		index = await _fetch_index()
+	if index.is_empty():
+		error = "Couldn't load the game file list. Check your connection and try again."
 		return false
-	index = parsed
 	booted = true
 	error = ""
 	return true
@@ -141,7 +215,7 @@ func _pick_store() -> String:
 				if dir.begins_with("user://"):
 					_sweep(dir)
 				return dir
-	return "user://"
+	return ""
 
 
 ## Packs left in user:// by an earlier session would be loaded into memory at every start: remove them.
@@ -177,12 +251,13 @@ func ensure(ids: Array) -> bool:
 		return false
 	var waiting := missing(ids)
 	for id in waiting:
-		_failed.erase(id)
 		if not index.packs.has(id):
 			error = "The game's file list doesn't know the pack \"%s\"." % id
 			return false
+	for id in waiting:
+		_failed.erase(id)
 		if not _jobs.has(id) and not _queued(id):
-			_queue.append([id, 1])
+			_queue.append([id, 1, 0])
 	_pump()
 	while true:
 		var left := false
@@ -197,42 +272,105 @@ func ensure(ids: Array) -> bool:
 	return false
 
 
-## Drops every mounted pack not in `keep`: its file is deleted, which is what gives the memory back. Godot has
-## no call to unmount a pack; its file list stays known, so mounting the same pack again later just works.
+## The current battlefield always owns its packs. Detail views borrow other
+## packs only while visible. Keep the last completed preview for a quick reopen.
+func watch_preview(id: String, viewer: Node) -> void:
+	if not split or _local or id.is_empty() or id in _required:
+		return
+	_preview_users[id] = int(_preview_users.get(id, 0)) + 1
+	viewer.tree_exiting.connect(_end_preview.bind(id), CONNECT_ONE_SHOT)
+
+
+func _end_preview(id: String) -> void:
+	if not _preview_users.has(id):
+		return
+	_preview_users[id] -= 1
+	if _preview_users[id] > 0:
+		return
+	_preview_users.erase(id)
+	if id in _required:
+		return
+	if mounted.has(id):
+		if _recent != "" and _recent != id and not _preview_users.has(_recent) and _recent not in _required:
+			_drop(_recent)
+		_recent = id
+	else:
+		_cancel(id)
+		_pump()
+
+
+func _drop(id: String) -> void:
+	if mounted.has(id):
+		if DirAccess.remove_absolute(_store + id + ".pck") == OK or not FileAccess.file_exists(_store + id + ".pck"):
+			mounted.erase(id)
+
+
+func _cancel(id: String) -> void:
+	if _jobs.has(id):
+		_close_job(id)
+		DirAccess.remove_absolute(_store + id + ".pck")
+	elif _queued(id):
+		for i in range(_queue.size() - 1, -1, -1):
+			if _queue[i][0] == id:
+				_queue.remove_at(i)
+	else:
+		return
+	_failed[id] = true
+	pack_done.emit(id, false)
+
+
 func release_except(keep: Array) -> void:
 	if not split or _local:
 		return
+	_required = keep.duplicate()
+	_recent = ""
+	_preview_users.clear()
+	var pending := _jobs.keys()
+	for q in _queue:
+		pending.append(q[0])
+	for id in pending:
+		if id not in keep:
+			_cancel(id)
 	for id in mounted.keys():
-		if not id in keep:
-			DirAccess.remove_absolute(_store + str(id) + ".pck")
-			mounted.erase(id)
+		if id not in keep:
+			_drop(id)
+	_pump()
 
 
 func _queued(id: String) -> bool:
 	return _queue.any(func(q): return str(q[0]) == id)
 
 
+# Only start retries whose backoff has expired. A different pack finishing
+# must not accidentally bypass the delay or strand a queued transfer.
 func _pump() -> void:
 	while _jobs.size() < MAX_AT_ONCE and not _queue.is_empty():
-		var q: Array = _queue.pop_front()
+		var now := Time.get_ticks_msec()
+		var pos := _queue.find_custom(func(q): return q[2] <= now)
+		if pos < 0:
+			break
+		var q: Array = _queue.pop_at(pos)
 		_start(str(q[0]), int(q[1]))
+	set_process(not _jobs.is_empty() or not _queue.is_empty())
 
 
 func _start(id: String, attempt: int) -> void:
 	if _local:
-		_mount(id, _base + str(index.packs[id].file))
+		if not _mount(id, _base + str(index.packs[id].file)):
+			_fail_pack(id, "invalid pack")
 		return
 	# HTTPClient, read a piece at a time straight into the file. (HTTPRequest.download_file can't be used:
 	# on the web Godot never learns the body's length, takes the download for unfinished and deletes the file.)
 	var url := _split_url(_base + str(index.packs[id].file))
 	var client := HTTPClient.new()
 	client.read_chunk_size = 1 << 18
-	var job := {"client": client, "try": attempt, "done": 0, "state": "connect", "file": null,
+	var hash := HashingContext.new()
+	hash.start(HashingContext.HASH_SHA256)
+	var job := {"hash": hash, "active": Time.get_ticks_msec(), "client": client, "try": attempt, "done": 0, "state": "connect", "file": null,
 		"path": _store + id + ".pck", "url": str(url.path)}
 	_jobs[id] = job
 	if client.connect_to_host(str(url.host), int(url.port), TLSOptions.client() if url.tls else null) != OK:
 		_fetched(id, false, "no connection")
-	set_process(true)
 
 
 ## "https://host:8443/a/b.pck" -> {tls, host, port, path}
@@ -249,40 +387,55 @@ func _split_url(u: String) -> Dictionary:
 
 
 func _process(_dt: float) -> void:
-	if _jobs.is_empty():
-		set_process(false)
-		return
-	var until := Time.get_ticks_msec() + 10          # a few milliseconds of reading per frame keeps the bar moving
+	if not _queue.is_empty():
+		_pump()
+	var until := Time.get_ticks_msec() + 5
 	for id in _jobs.keys():
+		if not _jobs.has(id):
+			continue
 		var job: Dictionary = _jobs[id]
 		var client: HTTPClient = job.client
-		while _jobs.has(id):
+		# Check for actual data first after a background tab resumes.
+		while _jobs.get(id) == job:
 			client.poll()
 			var st := client.get_status()
 			if st == HTTPClient.STATUS_CONNECTED and job.state == "connect":
 				if client.request(HTTPClient.METHOD_GET, str(job.url), PackedStringArray()) != OK:
 					_fetched(id, false, "request refused")
+					break
 				job.state = "sent"
+				job.active = Time.get_ticks_msec()
 			elif st == HTTPClient.STATUS_BODY:
 				if job.state != "body":
 					if client.get_response_code() != 200:
 						_fetched(id, false, "HTTP %d" % client.get_response_code())
 						break
 					job.file = FileAccess.open(str(job.path), FileAccess.WRITE)
-					if job.file == null:
-						_fetched(id, false, "can't save the file")
+					# Preallocate once, especially on WebAssembly where growth overallocates.
+					if job.file == null or job.file.resize(int(index.packs[id].bytes)) != OK:
+						_fetched(id, false, "storage")
 						break
-					# full size up front: in the browser a file that grows as it's written is over-allocated
-					(job.file as FileAccess).resize(int(index.packs[id].bytes))
 					job.state = "body"
 				var chunk := client.read_response_body_chunk()
-				if chunk.size() > 0:
-					(job.file as FileAccess).store_buffer(chunk)
+				if not chunk.is_empty():
+					if job.done + chunk.size() > int(index.packs[id].bytes):
+						_fetched(id, false, "oversized file")
+						break
+					if not job.file.store_buffer(chunk) or job.file.get_error() != OK:
+						_fetched(id, false, "storage")
+						break
+					job.hash.update(chunk)
 					job.done += chunk.size()
+					job.active = Time.get_ticks_msec()
+					# With Connection: close the next poll can report an error even
+					# after the final byte. Honor the end of the body before polling.
+					if client.get_status() in [HTTPClient.STATUS_CONNECTED, HTTPClient.STATUS_DISCONNECTED]:
+						_fetched(id, true, "")
+						break
 					if Time.get_ticks_msec() < until:
 						continue
 			elif st == HTTPClient.STATUS_CONNECTED or st == HTTPClient.STATUS_DISCONNECTED:
-				if job.state == "body":                 # read to the end
+				if job.state == "body":
 					_fetched(id, true, "")
 				elif job.state == "sent" and st == HTTPClient.STATUS_CONNECTED and client.has_response():
 					_fetched(id, false, "HTTP %d" % client.get_response_code())
@@ -290,43 +443,58 @@ func _process(_dt: float) -> void:
 					_fetched(id, false, "connection lost")
 			elif st in [HTTPClient.STATUS_CANT_RESOLVE, HTTPClient.STATUS_CANT_CONNECT, HTTPClient.STATUS_CONNECTION_ERROR,
 					HTTPClient.STATUS_TLS_HANDSHAKE_ERROR]:
-				_fetched(id, false, "connection error")
+				_fetched(id, job.state == "body" and job.done == int(index.packs[id].bytes), "connection error")
+			if _jobs.get(id) == job and Time.get_ticks_msec() - int(job.active) >= STALL_MS:
+				_fetched(id, false, "timed out")
 			break
 
 
-func _fetched(id: String, ok: bool, why: String) -> void:
+func _close_job(id: String) -> Dictionary:
 	var job: Dictionary = _jobs[id]
 	_jobs.erase(id)
 	if job.file != null:
 		(job.file as FileAccess).close()
 	(job.client as HTTPClient).close()
+	return job
+
+
+func _fetched(id: String, ok: bool, why: String) -> void:
+	var job := _close_job(id)
 	var want := int(index.packs[id].bytes)
 	if ok and int(job.done) != want:
 		ok = false
 		why = "%d of %d bytes" % [int(job.done), want]
-	if ok:
-		_mount(id, str(job.path))
-	else:
+	if ok and not job.hash.finish().hex_encode().begins_with(index.packs[id].sha):
+		ok = false
+		why = "checksum mismatch"
+	if ok and not _mount(id, str(job.path)):
+		ok = false
+		why = "invalid pack"
+	if not ok:
 		DirAccess.remove_absolute(str(job.path))
-		if int(job["try"]) < TRIES:
-			_queue.push_front([id, int(job["try"]) + 1])
-			get_tree().create_timer(0.8 * int(job["try"])).timeout.connect(_pump)
-			return
-		error = "A game file didn't arrive (%s). Check your connection." % id.replace("_", " ")
-		push_warning("Packs: %s failed: %s" % [id, why])
-		_failed[id] = true
-		pack_done.emit(id, false)
+		if int(job["try"]) < TRIES and why != "storage":
+			_queue.append([id, int(job["try"]) + 1, Time.get_ticks_msec() + 800 * int(job["try"])])
+		else:
+			_fail_pack(id, why)
 	_pump()
 
 
-func _mount(id: String, path: String) -> void:
+func _fail_pack(id: String, why: String) -> void:
+	var name := id.replace("_", " ")
+	if why == "storage":
+		error = "Couldn't save %s. Free some space and try again." % name
+	else:
+		error = "Couldn't load %s (%s). Try again." % [name, why]
+	push_warning("Packs: %s failed: %s" % [id, why])
+	_failed[id] = true
+	pack_done.emit(id, false)
+
+
+func _mount(id: String, path: String) -> bool:
 	# replace_files off: every pack also carries Godot's own boilerplate (project.binary, the autoload script);
 	# the core's copies must stay in charge.
 	if not ProjectSettings.load_resource_pack(path, false):
-		error = "A game file couldn't be opened (%s)." % id.replace("_", " ")
-		_failed[id] = true
-		pack_done.emit(id, false)
-		return
+		return false
 	if not _registered.has(id):
 		_registered[id] = true
 		var uids: Dictionary = index.get("uids", {}).get(id, {})
@@ -336,3 +504,4 @@ func _mount(id: String, path: String) -> void:
 				ResourceUID.add_id(uid, str(res))
 	mounted[id] = true
 	pack_done.emit(id, true)
+	return true

@@ -247,7 +247,7 @@ def check_and_index(args, plan):
             index["roots"][r] = pk["id"]
         sizes[pk["id"]] = os.path.getsize(path)
         index["packs"][pk["id"]] = {"file": pk["file"], "bytes": sizes[pk["id"]],
-                                    "sha": hashlib.sha256(Path(path).read_bytes()).hexdigest()[:16]}
+                                    "sha": hashlib.sha256(Path(path).read_bytes()).hexdigest()}
     for pid, p, refs, mine in all_refs:
         for r in refs:
             if r in mine or r in core_paths or not ("." in os.path.basename(r)):
@@ -280,22 +280,22 @@ def report(args, plan, sizes):
     total = sum(start.values())
     lines.append("  %-28s %7.2f MB   %s" % ("total", total / MB, "OK, %.1f MB to spare" % ((START_LIMIT - total) / MB)
                                           if total <= START_LIMIT else "OVER by %.1f MB" % ((total - START_LIMIT) / MB)))
-    lines += ["", "PACKS                   total    age   maps (3)  towers (4)  heroes (2)"]
+    lines += ["", "PACKS                   total    age   music   maps (3)  towers (4)  heroes (2)"]
     grand = sizes.get("robots", 0)
     lines.append("  %-18s %7.1f MB" % ("shared robots", sizes.get("robots", 0) / MB))
     for age in plan["ages"]:
-        by = {"age": 0, "map": 0, "tower": 0, "hero": 0}
+        by = {"age": 0, "music": 0, "map": 0, "tower": 0, "hero": 0}
         for p in plan["packs"]:
             if p["age"] == age:
                 by[p["id"].split("_")[0]] += sizes.get(p["id"], 0)
         t = sum(by.values())
         grand += t
-        lines.append("  %-18s %7.1f MB %6.1f %8.1f %10.1f %11.1f" % (CHUNK_IDS[age], t / MB, by["age"] / MB, by["map"] / MB, by["tower"] / MB, by["hero"] / MB))
+        lines.append("  %-18s %7.1f MB %6.1f %7.1f %8.1f %10.1f %11.1f" % (CHUNK_IDS[age], t / MB, by["age"] / MB, by["music"] / MB, by["map"] / MB, by["tower"] / MB, by["hero"] / MB))
     lines.append("  %-18s %7.1f MB" % ("all packs", grand / MB))
     lines.append("  %-18s %7.1f MB" % ("whole game", (grand + total) / MB))
     worst = max(plan["maps"], key=lambda m: sum(sizes.get(i, 0) for i in plan["maps"][m]))
     biggest_hero = max((s for i, s in sizes.items() if i.startswith("hero_")), default=0)
-    lines += ["", "Most the game holds for one map (%s, with the biggest hero): %.1f MB of packs + %.1f MB core"
+    lines += ["", "Most required before play (music streams separately) for one map (%s, with the biggest hero): %.1f MB of packs + %.1f MB core"
               % (worst, (sum(sizes.get(i, 0) for i in plan["maps"][worst]) + biggest_hero) / MB, start.get("index.pck", 0) / MB)]
     print("\n".join(lines))
     return total
