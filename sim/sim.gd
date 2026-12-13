@@ -67,6 +67,34 @@ var perks := {}
 var start_lives := 0
 var _bounty_frac := 0.0
 
+# ---------------------------------------------------------------- seats (online co-op and team boards)
+## A board can be shared by several seats. Each seat has its own wallet, hero and cooldowns; the board, waves and
+## lives are shared. The fields listed in SEAT_KEYS always hold the *current* seat's values (`seat(s)` swaps them),
+## so every single-player function keeps working unchanged for whichever seat is current. Simulation logic never
+## reads `view_seat`: that is only which seat the screen shows between commands, so every phone stays identical.
+const SEAT_KEYS := ["gold", "hero", "hero_id", "hero_def", "hero_levels", "hero_plevel", "hero_kill_xp", "pending_quakes"]
+var seat_count := 1
+var view_seat := 0
+var seat_state: Array = []        # per seat: the SEAT_KEYS values while that seat isn't current
+var seat_bot: Array = []          # per seat: true = played by the built-in bot (deterministic, same on every phone)
+var seat_income: Array = []       # per seat: extra gold per income payout (Portal Duel sends raise it)
+var _cur := 0
+var _rot := 0                     # whose turn it is to get the remainder when a bounty doesn't split evenly
+var _hcache: Array = []           # every hero on the board (rebuilt when one is placed)
+# rules for online modes (all off in the campaign)
+var coop_auto_gap := 0            # ticks between a cleared wave and the next one starting by itself (0 = off)
+var first_wave_at := 0            # co-op: wave 1 starts by itself at this tick if nobody started it (0 = off)
+var _auto_at := -1
+var duel_wave_gap := 0            # Portal Duel: a new wave every this many ticks, whether or not the last is clear
+var _next_duel_wave := 0
+var income_every := 0             # Portal Duel: everyone on the board earns income_base + seat_income every N ticks
+var income_base := 0
+var convoy_queue: Array = []      # robots sent by the other side: [{t, type, pi}]
+var convoy_alive := 0
+var bot_every := 45
+var bounty_mult := 1.0            # co-op: the team earns more in all (it's then split between seats)
+var _bot_spots: Array = []
+
 
 func setup(p_defs: Dictionary, p_map: Dictionary, seed_value: int = 1337) -> void:
 	defs = p_defs
@@ -113,6 +141,228 @@ func setup(p_defs: Dictionary, p_map: Dictionary, seed_value: int = 1337) -> voi
 	rivers.clear()
 	for rv in map.get("rivers", []):
 		rivers.append({"pts": _pts(rv.pts), "half": float(rv.width) * 0.5})
+
+
+## Turn this board into a shared one: n seats, each with a hero and its own starting wallet.
+func setup_seats(n: int, hero_ids: Array, start_gold: int, bots: Array = []) -> void:
+	seat_count = maxi(1, n)
+	seat_state.clear()
+	seat_bot.clear()
+	seat_income.clear()
+	for s in seat_count:
+		seat_state.append({"gold": start_gold, "hero": null, "hero_id": "", "hero_def": {}, "hero_levels": [], "hero_plevel": 1,
+			"hero_kill_xp": 0.0, "pending_quakes": []})
+		seat_bot.append(bool(bots[s]) if s < bots.size() else false)
+		seat_income.append(0)
+	_cur = 0
+	_load_ctx(0)
+	for s in seat_count:
+		seat(s)
+		var hid: String = str(hero_ids[s]) if s < hero_ids.size() else "ugo"
+		if not set_hero(hid):
+			set_hero("ugo")
+		hero_plevel = 1
+	seat(clampi(view_seat, 0, seat_count - 1))
+
+
+func _save_ctx() -> void:
+	if seat_state.is_empty():
+		return
+	var st: Dictionary = seat_state[_cur]
+	for k in SEAT_KEYS:
+		st[k] = get(k)
+
+
+func _load_ctx(s: int) -> void:
+	_cur = s
+	var st: Dictionary = seat_state[s]
+	for k in SEAT_KEYS:
+		set(k, st[k])
+
+
+## Make seat s current (its wallet, hero and cooldowns fill the usual fields). No-op on a single-seat board.
+func seat(s: int) -> void:
+	if seat_state.is_empty() or s == _cur or s < 0 or s >= seat_count:
+		return
+	_save_ctx()
+	_load_ctx(s)
+
+
+func current_seat() -> int:
+	return _cur
+
+
+func seat_gold(s: int) -> int:
+	if seat_state.is_empty() or s == _cur:
+		return gold
+	return int(seat_state[s].gold)
+
+
+func seat_hero(s: int):
+	if seat_state.is_empty() or s == _cur:
+		return hero
+	return seat_state[s].hero
+
+
+## Every hero on the field (each carries its seat).
+func heroes_on_field() -> Array:
+	if seat_count <= 1:
+		return [] if hero == null else [hero]
+	return _hcache
+
+
+func _rebuild_heroes() -> void:
+	_save_ctx()
+	_hcache.clear()
+	for st in seat_state:
+		if st.hero != null:
+			_hcache.append(st.hero)
+
+
+## Gold for the whole board (bounties, wave bonuses): split evenly between seats, remainders rotating.
+func _earn_split(n: int) -> void:
+	if seat_count <= 1:
+		gold += n
+		return
+	_save_ctx()
+	var share := n / seat_count
+	var rem := n % seat_count
+	for s in seat_count:
+		seat_state[s].gold = int(seat_state[s].gold) + share
+	for i in rem:
+		var s2 := (_rot + i) % seat_count
+		seat_state[s2].gold = int(seat_state[s2].gold) + 1
+	_rot = (_rot + rem) % seat_count
+	gold = int(seat_state[_cur].gold)
+
+
+## One player's order, checked against ownership and funds. The only way online commands reach the board.
+## c: ["p", type, x100, z100] place | ["h", x100, z100] hero | ["u", id, key] upgrade | ["s", id] sell
+##    ["t", id] cycle targeting | ["w"] start wave | ["a"] hero ability | ["g", to_seat, amount] gift gold
+func apply_cmd(s: int, c: Array) -> bool:
+	if c.is_empty() or s < 0 or s >= seat_count or match_over():
+		return false
+	var back := _cur
+	seat(s)
+	var ok := false
+	match str(c[0]):
+		"p":
+			if c.size() >= 4 and defs.towers.has(str(c[1])) and str(c[1]) in tower_types():
+				ok = place_tower(str(c[1]), Vector2(float(c[2]) / 100.0, float(c[3]) / 100.0)) >= 0
+		"h":
+			if c.size() >= 3:
+				ok = place_hero(Vector2(float(c[1]) / 100.0, float(c[2]) / 100.0))
+		"u":
+			var t = get_tower(int(c[1])) if c.size() >= 3 else null
+			if t != null and int(t.get("seat", 0)) == s:
+				ok = upgrade_tower(int(c[1]), str(c[2]))
+		"s":
+			var t2 = get_tower(int(c[1])) if c.size() >= 2 else null
+			if t2 != null and int(t2.get("seat", 0)) == s:
+				ok = sell_tower(int(c[1]))
+		"t":
+			var u = get_unit(int(c[1])) if c.size() >= 2 else null
+			if u != null and int(u.get("seat", 0)) == s:
+				ok = cycle_target(int(c[1])) != ""
+		"w":
+			ok = start_wave()
+		"a":
+			ok = use_ability()
+		"g":
+			if c.size() >= 3 and seat_count > 1:
+				var to := int(c[1])
+				var amt := mini(int(c[2]), gold)
+				if to != s and to >= 0 and to < seat_count and amt > 0:
+					gold -= amt
+					_save_ctx()
+					seat_state[to].gold = int(seat_state[to].gold) + amt
+					events.append({"e": "gift", "from": s, "to": to, "amount": amt})
+					ok = true
+	seat(back)
+	return ok
+
+
+## Robots sent by the other side in Portal Duel: they arrive in a line, pay half bounty and never finish a wave.
+func send_convoy(type: String, count: int, spacing: float, delay_ticks: int) -> void:
+	if not defs.enemies.has(type):
+		return
+	for i in count:
+		convoy_queue.append({"t": tick + delay_ticks + int(round(spacing * i / TICK)), "type": type, "pi": i % paths.size()})
+	convoy_queue.sort_custom(func(a, b): return a.t < b.t)
+	events.append({"e": "convoy_warn", "type": type, "count": count})
+
+
+# ---------------------------------------------------------------- built-in bot (co-op seats nobody took, duel bots)
+func _bot_candidates() -> Array:
+	if not _bot_spots.is_empty():
+		return _bot_spots
+	var b: Array = map.bounds
+	var samples: Array = []
+	for pi in paths.size():
+		var L := float(paths[pi].length)
+		var d := 0.0
+		while d < L:
+			samples.append(pos_at(d, pi))
+			d += 0.8
+	var out: Array = []
+	var x := float(b[0]) + 0.8
+	while x < float(b[2]) - 0.8:
+		var z := float(b[1]) + 0.8
+		while z < float(b[3]) - 0.8:
+			var p := Vector2(x, z)
+			var dp := dist_to_path(p)
+			if dp > path_half_width + 0.8 and dp < path_half_width + 2.8:
+				var cover := 0
+				for q in samples:
+					if q.distance_to(p) <= 3.2:
+						cover += 1
+				out.append([cover, p])
+			z += 0.75
+		x += 0.75
+	out.sort_custom(func(a, b2): return a[0] > b2[0] or (a[0] == b2[0] and (a[1].x < b2[1].x or (a[1].x == b2[1].x and a[1].y < b2[1].y))))
+	for o in out:
+		_bot_spots.append(o[1])
+	return _bot_spots
+
+
+func _bot_think(s: int) -> void:
+	seat(s)
+	var spots := _bot_candidates()
+	if hero == null:
+		for p in spots:
+			if hero_placement_error(p) == "":
+				place_hero(p)
+				break
+	if ability_ready() and wave_active():
+		use_ability()
+	var types := tower_types()
+	if types.is_empty():
+		return
+	var mine: Array = towers.filter(func(t): return int(t.get("seat", 0)) == s)
+	var want := 2 + wave / 3
+	if mine.size() < want:
+		var type: String = types[mine.size() % types.size()]
+		if gold >= tower_cost(type):
+			var tries := 0
+			for i in spots.size():
+				var p: Vector2 = spots[(i * (s + 1) * 7 + s * 3) % spots.size()]
+				if placement_error(type, p) == "":
+					place_tower(type, p)
+					return
+				tries += 1
+				if tries > 60:
+					break
+		return          # saving up for the next tower
+	# otherwise upgrade the lowest of our towers we can afford
+	mine.sort_custom(func(a, b): return int(a.level) < int(b.level) or (int(a.level) == int(b.level) and int(a.id) < int(b.id)))
+	for t in mine:
+		var opts := upgrade_options(t)
+		if opts.is_empty():
+			continue
+		var o: Dictionary = opts[int(t.id) % opts.size()]
+		if gold >= int(o.cost):
+			upgrade_tower(int(t.id), str(o.key))
+		return
 
 
 ## Legacy perks from the player's save. Keys match data/legacy.json perk ids; values are totals.
@@ -310,8 +560,9 @@ func _spot_error(p: Vector2, r: float, foot := -1.0) -> String:
 	for t in towers:
 		if t.pos.distance_to(p) < float(t.get("footprint", t.radius)) + foot:
 			return "Too close to another tower"
-	if hero != null and hero.pos.distance_to(p) < float(hero.get("footprint", HERO_RADIUS)) + foot:
-		return "Too close to your hero"
+	for h in heroes_on_field():
+		if h.pos.distance_to(p) < float(h.get("footprint", HERO_RADIUS)) + foot:
+			return "Too close to your hero" if int(h.get("seat", 0)) == _cur else "Too close to a hero"
 	return ""
 
 
@@ -342,7 +593,7 @@ func place_tower(type: String, p: Vector2) -> int:
 	var t := {
 		"id": _id(), "type": type, "pos": p, "radius": float(def.radius), "footprint": footprint_of(type),
 		"level": 0, "branch": "", "spent": tower_cost(type), "cd": 0.0,
-		"facing": Vector2(0, 1), "kills": 0, "target": "first", "buffed": false, "dealt": 0.0,
+		"facing": Vector2(0, 1), "kills": 0, "target": "first", "buffed": false, "dealt": 0.0, "seat": _cur,
 	}
 	t.stats = _compute_stats(t)
 	gold -= tower_cost(type)
@@ -362,8 +613,10 @@ func get_tower(id: int):
 ## A tower or the hero, by id.
 func get_unit(id: int):
 	var t = get_tower(id)
-	if t == null and hero != null and hero.id == id:
-		return hero
+	if t == null:
+		for h in heroes_on_field():
+			if h.id == id:
+				return h
 	return t
 
 
@@ -483,9 +736,7 @@ func best_tower() -> Dictionary:
 
 
 func cycle_target(id: int) -> String:
-	var t = get_tower(id)
-	if t == null and hero != null and hero.id == id:
-		t = hero
+	var t = get_unit(id)
 	if t == null:
 		return ""
 	t.target = TARGET_MODES[(TARGET_MODES.find(t.target) + 1) % TARGET_MODES.size()]
@@ -524,9 +775,11 @@ func place_hero(p: Vector2) -> bool:
 		return false
 	var lv0 := clampi(1 + int(perk("hero_level")), 1, hero_levels.size())
 	hero = {"id": _id(), "type": hero_id, "pos": p, "radius": HERO_RADIUS, "footprint": hero_footprint(), "level": lv0, "xp": float(hero_levels[lv0 - 1]), "cd": 0.0,
-		"facing": Vector2(0, 1), "kills": 0, "target": "first", "ability_cd": 0.0, "is_hero": true, "buffed": false}
+		"facing": Vector2(0, 1), "kills": 0, "target": "first", "ability_cd": 0.0, "is_hero": true, "buffed": false, "seat": _cur}
 	hero.stats = _hero_stats(lv0)
-	events.append({"e": "hero_place", "id": hero.id})
+	if seat_count > 1:
+		_rebuild_heroes()
+	events.append({"e": "hero_place", "id": hero.id, "seat": _cur})
 	return true
 
 
@@ -556,7 +809,7 @@ func _hero_gain_xp(amount: float) -> void:
 	while hero.level < hero_levels.size() and hero.xp >= float(hero_levels[hero.level]):
 		hero.level += 1
 		hero.stats = _hero_stats(hero.level)
-		events.append({"e": "hero_level", "level": hero.level})
+		events.append({"e": "hero_level", "level": hero.level, "seat": _cur})
 
 
 ## 0..1 progress toward the next level (1.0 at max).
@@ -602,7 +855,7 @@ func use_ability() -> bool:
 		return false
 	var ab: Dictionary = hero_def.ability
 	var lv := float(hero.level - 1)
-	var src := {"hero": true, "tower_id": -1}
+	var src := {"hero": true, "tower_id": -1, "seat": _cur}
 	var hit_pos := []
 	var hit_ids := []                     # (for the visuals: the boulders / spikes land on these robots)
 	var dmg := (float(ab.get("damage", 0.0)) + float(ab.get("damage_per_level", 0.0)) * lv) * hero_scale()
@@ -625,15 +878,16 @@ func use_ability() -> bool:
 			else:
 				hit_ids = _quake(st, dmg)
 		"flare":
-			var fsrc := {"hero": true, "tower_id": -1, "expose": float(ab.expose), "expose_time": float(ab.expose_time)}
+			var fsrc := {"hero": true, "tower_id": -1, "seat": _cur, "expose": float(ab.expose), "expose_time": float(ab.expose_time)}
 			for e in enemies.duplicate():
 				if e.alive and e.pos.distance_to(hero.pos) <= float(ab.radius):
 					hit_pos.append(e.pos)
 					hit_ids.append(e.id)
 					_damage(e, dmg, "fire", fsrc)
 		"fury":
-			fury_until = tick + int(float(ab.duration) / TICK)
-			fury_speed = float(ab.speed)
+			# several heroes on one board: the stronger Forge Fury wins, they never multiply
+			fury_speed = maxf(fury_speed if tick < fury_until else 0.0, float(ab.speed))
+			fury_until = maxi(fury_until, tick + int(float(ab.duration) / TICK))
 		"strike":
 			# huge hits on the toughest robots, with a splash around each
 			var alive2 := _alive_enemies().filter(func(x): return not x.hidden)
@@ -669,13 +923,13 @@ func use_ability() -> bool:
 					_damage(e, dmg, "energy", src)
 	hero.ability_cd = ability_cooldown()
 	events.append({"e": "ability", "ability": str(ab.id), "type": ability_type(), "pos": hero.pos, "radius": float(ab.get("radius", 0.0)), "hits": hit_pos,
-		"ids": hit_ids})
+		"ids": hit_ids, "seat": _cur})
 	return true
 
 
 ## Every robot on the field is stunned (a boss a quarter as long) and hurt. Returns their ids.
 func _quake(st: float, dmg: float) -> Array:
-	var src := {"hero": true, "tower_id": -1}
+	var src := {"hero": true, "tower_id": -1, "seat": _cur}
 	var ids := []
 	for e in enemies.duplicate():
 		if e.alive:
@@ -882,12 +1136,16 @@ func _kill(e: Dictionary, src: Dictionary) -> void:
 	e.alive = false
 	var d: Dictionary = defs.enemies[e.type]
 	var base_bounty := int(d.bounty)
-	var exact := base_bounty * (1.0 + perk("bounty")) + _bounty_frac
+	if int(e.wave) < 0:
+		base_bounty = base_bounty / 2           # a sent robot pays half
+	var exact := base_bounty * (1.0 + perk("bounty")) * bounty_mult + _bounty_frac
 	var bounty := int(exact)
 	_bounty_frac = exact - bounty
-	gold += bounty
+	_earn_split(bounty)
 	stats.kills += 1
 	stats.gold_earned += bounty
+	var back := _cur
+	seat(int(src.get("seat", _cur)))      # the hero XP goes to the seat whose unit made the kill
 	if src.get("hero", false):
 		if hero != null:
 			hero.kills += 1
@@ -899,6 +1157,7 @@ func _kill(e: Dictionary, src: Dictionary) -> void:
 			var t = get_tower(src.tower_id)
 			if t != null:
 				t.kills += 1
+	seat(back)
 	events.append({"e": "kill", "id": e.id, "pos": e.pos, "bounty": bounty, "type": e.type})
 	if d.has("emp") and d.emp.get("on_death", false):
 		_emp_blast(e.pos, float(d.emp.radius), float(d.emp.duration))
@@ -906,19 +1165,29 @@ func _kill(e: Dictionary, src: Dictionary) -> void:
 		var od: Dictionary = d.on_death
 		for i in range(int(od.count)):
 			var child := _spawn_enemy(od.type, e.wave, maxf(SPAWN_DIST, e.dist - 0.35 * i), e.pi)
-			wave_remaining[e.wave] += 1
+			_count_child(int(e.wave))
 			child.stun_until = tick + 6
 	_finish_enemy(e)
 
 
+func _count_child(w: int) -> void:
+	if w < 0:
+		convoy_alive += 1
+	else:
+		wave_remaining[w] += 1
+
+
 func _finish_enemy(e: Dictionary) -> void:
+	if int(e.wave) < 0:
+		convoy_alive -= 1
+		return
 	wave_remaining[e.wave] -= 1
 	if wave_remaining[e.wave] <= 0:
 		wave_remaining.erase(e.wave)
 		if lives <= 0:
 			return  # A lethal leak is a defeat, not a wave clear.
-		var bonus: int = int(round((80 + 10 * int(e.wave)) * (1.0 + perk("wave_bonus"))))
-		gold += bonus
+		var bonus: int = int(round((80 + 10 * int(e.wave)) * (1.0 + perk("wave_bonus")) * bounty_mult))
+		_earn_split(bonus)
 		stats.gold_earned += bonus
 		events.append({"e": "wave_clear", "wave": e.wave, "bonus": bonus})
 		# The final wave can finish before an older one sent down another lane.
@@ -975,15 +1244,25 @@ func _effective_stats(t: Dictionary) -> Dictionary:
 	var spd := 0.0
 	var rng_mult := 1.0
 	t.buffed = false
-	if hero != null and not is_hero:
-		var au: Dictionary = hero_def.get("aura", {})
-		if not au.is_empty() and t.pos.distance_to(hero.pos) <= aura_radius():
+	if not is_hero:
+		# several heroes' auras on one tower: only the strongest applies (they never stack)
+		var best := -1.0
+		for h in heroes_on_field():
+			var hd: Dictionary = defs.heroes.heroes[h.type]
+			var au: Dictionary = hd.get("aura", {})
+			if au.is_empty() or t.pos.distance_to(h.pos) > float(au.get("radius", 0.0)) * (1.0 + perk("aura")):
+				continue
 			var lin: String = str(au.get("lineage", ""))
 			if lin == "" or defs.towers[t.type].lineage == lin:
-				var lv := float(hero.level - 1)
-				dmg_mult += float(au.get("damage", 0.0)) + float(au.get("damage_per_level", 0.0)) * lv
-				spd += float(au.get("speed", 0.0)) + float(au.get("speed_per_level", 0.0)) * lv
-				rng_mult += float(au.get("range", 0.0)) + float(au.get("range_per_level", 0.0)) * lv
+				var lv := float(h.level - 1)
+				var dm := float(au.get("damage", 0.0)) + float(au.get("damage_per_level", 0.0)) * lv
+				var sp := float(au.get("speed", 0.0)) + float(au.get("speed_per_level", 0.0)) * lv
+				var rg := float(au.get("range", 0.0)) + float(au.get("range_per_level", 0.0)) * lv
+				if dm + sp + rg > best:
+					best = dm + sp + rg
+					dmg_mult = 1.0 + dm
+					spd = sp
+					rng_mult = 1.0 + rg
 				t.buffed = true
 	var fury := tick < fury_until and not is_hero
 	if not t.buffed and not fury:
@@ -1013,6 +1292,7 @@ func _unit_attack(t: Dictionary) -> void:
 	var s := _effective_stats(t)
 	var src := s.duplicate()
 	src.tower_id = t.id
+	src.seat = int(t.get("seat", 0))
 	var air := can_hit_air(s, t.get("is_hero", false))
 	src.air = air
 	if t.get("is_hero", false):
@@ -1073,17 +1353,55 @@ func step() -> void:
 	if match_over():
 		return
 	tick += 1
+	var back := _cur
+
+	# online rules: bots, income, waves that start by themselves
+	if seat_count > 1 or not seat_bot.is_empty():
+		for s0 in seat_count:
+			if s0 < seat_bot.size() and seat_bot[s0] and (tick + s0 * 7) % bot_every == 0:
+				_bot_think(s0)
+		seat(back)
+	if income_every > 0 and tick % income_every == 0:
+		if seat_state.is_empty():
+			gold += income_base + (int(seat_income[0]) if not seat_income.is_empty() else 0)
+		else:
+			_save_ctx()
+			for s1 in seat_count:
+				seat_state[s1].gold = int(seat_state[s1].gold) + maxi(0, income_base + int(seat_income[s1]))
+			gold = int(seat_state[_cur].gold)
+		events.append({"e": "income"})
+	if duel_wave_gap > 0 and tick >= _next_duel_wave and can_start_wave():
+		start_wave()
+		_next_duel_wave = tick + duel_wave_gap
+	if first_wave_at > 0 and wave == 0 and tick >= first_wave_at and can_start_wave():
+		start_wave()
+	if coop_auto_gap > 0 and wave >= 1 and state == "ready" and spawn_queue.is_empty() and can_start_wave():
+		if _auto_at < 0:
+			_auto_at = tick + coop_auto_gap
+		elif tick >= _auto_at:
+			_auto_at = -1
+			start_wave()
+	else:
+		_auto_at = -1
 
 	# a hero's quake landing
-	while not pending_quakes.is_empty() and int(pending_quakes[0].t) <= tick:
-		var q: Dictionary = pending_quakes.pop_front()
-		var qids := _quake(float(q.st), float(q.dmg))
-		events.append({"e": "quake_land", "ids": qids, "pos": hero.pos if hero != null else Vector2.ZERO})
+	for s2 in seat_count:
+		seat(s2)
+		while not pending_quakes.is_empty() and int(pending_quakes[0].t) <= tick:
+			var q: Dictionary = pending_quakes.pop_front()
+			var qids := _quake(float(q.st), float(q.dmg))
+			events.append({"e": "quake_land", "ids": qids, "pos": hero.pos if hero != null else Vector2.ZERO, "seat": _cur})
+	seat(back)
 
 	# spawns
 	while not spawn_queue.is_empty() and spawn_queue[0].t <= tick:
 		var s: Dictionary = spawn_queue.pop_front()
 		_spawn_enemy(s.type, s.wave, SPAWN_DIST, int(s.get("pi", 0)))
+	while not convoy_queue.is_empty() and int(convoy_queue[0].t) <= tick:
+		var cq: Dictionary = convoy_queue.pop_front()
+		var ce := _spawn_enemy(str(cq.type), -1, SPAWN_DIST, mini(int(cq.pi), paths.size() - 1))
+		ce.sent = true
+		convoy_alive += 1
 
 	# movement, shields, healing, boss summons, leaks
 	for e in enemies:
@@ -1136,7 +1454,7 @@ func step() -> void:
 				e.summon_cd = float(d.summon.every)
 				for i in range(int(d.summon.count)):
 					_spawn_enemy(d.summon.type, e.wave, e.dist + 0.6 + 0.4 * i, e.pi)
-					wave_remaining[e.wave] += 1
+					_count_child(int(e.wave))
 				events.append({"e": "summon", "id": e.id})
 		if e.dist >= float(paths[e.pi].length):
 			e.alive = false
@@ -1161,10 +1479,14 @@ func step() -> void:
 	# towers and hero
 	for t in towers:
 		_unit_attack(t)
-	if hero != null:
-		_unit_attack(hero)
-		if wave_active():      # the ability only recharges while a wave is actually being fought
-			hero.ability_cd = maxf(0.0, hero.ability_cd - TICK)
+	var fighting := wave_active()
+	for s3 in seat_count:
+		seat(s3)
+		if hero != null:
+			_unit_attack(hero)
+			if fighting:      # the ability only recharges while a wave is actually being fought
+				hero.ability_cd = maxf(0.0, hero.ability_cd - TICK)
+	seat(back)
 
 	# projectiles
 	var keep := []
@@ -1211,8 +1533,9 @@ func _reveal_cloaked() -> void:
 	for t in towers:
 		if t.stats.kind == "pulse" or float(t.stats.get("detect", 0.0)) > 0.0:
 			eyes.append([t.pos, float(t.stats.range)])
-	if hero != null:
-		eyes.append([hero.pos, maxf(float(hero.stats.range), aura_radius()) + 0.5])
+	for h in heroes_on_field():
+		var au: Dictionary = defs.heroes.heroes[h.type].get("aura", {})
+		eyes.append([h.pos, maxf(float(h.stats.range), float(au.get("radius", 0.0)) * (1.0 + perk("aura"))) + 0.5])
 	for e in enemies:
 		if not e.alive or not e.cloak:
 			continue
